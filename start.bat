@@ -90,13 +90,21 @@ if %errorlevel% equ 0 (
 )
 
 echo.
-echo ================================================================================
-echo [OK] TransM 시스템이 정상 구동되었습니다!
-if "%DEV_FRONTEND%"=="1" (
-    echo - Web Studio [Vite]:    http://localhost:5173
+set "LAN_IP="
+for /f "tokens=2 delims=:" %%i in ('ipconfig ^| findstr /C:"IPv4"') do (
+    for /f "tokens=1" %%j in ("%%i") do (
+        if not defined LAN_IP set "LAN_IP=%%j"
+    )
 )
-echo - Web Studio [통합]:    http://localhost:8000
-echo - Backend API Docs:     http://localhost:8000/docs
+echo ================================================================================
+echo [OK] TransM 시스템이 정상 구동되었습니다! (동일 네트워크 LAN 접속 허용: 0.0.0.0)
+if "%DEV_FRONTEND%"=="1" (
+    echo - Web Studio [로컬 Vite]:       http://localhost:5173
+    if defined LAN_IP echo - Web Studio [네트워크 Vite]:   http://%LAN_IP%:5173
+)
+echo - Web Studio [로컬 통합]:       http://localhost:8000
+if defined LAN_IP echo - Web Studio [네트워크 통합]:   http://%LAN_IP%:8000
+echo - Backend API Docs:            http://localhost:8000/docs
 echo ================================================================================
 echo.
 echo [*] 브라우저를 띄우기 위해 잠시 대기합니다...
