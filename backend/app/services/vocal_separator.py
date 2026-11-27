@@ -150,8 +150,10 @@ def separate_vocals_to_wav(
             sources = sources * ref_std + ref_mean
             vocals_idx = model.sources.index("vocals") if "vocals" in model.sources else -1
             vocals_tensor = sources[0, vocals_idx].detach().cpu()
-            del sources, norm_wav
-            return vocals_tensor.numpy()
+            # Blend 85% separated vocals + 15% original audio to preserve unvoiced consonants and mumbled/indistinct speech cues
+            blended_tensor = 0.85 * vocals_tensor + 0.15 * wav_tensor
+            del sources, norm_wav, vocals_tensor
+            return blended_tensor.numpy()
 
         try:
             vocals_np = _run_separation(device)

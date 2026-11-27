@@ -540,45 +540,55 @@ def run_pipeline(task_id: str, video_path: Path, filename: str):
                 logger.warning(f"Error auto-starting next queue item after 0-sub task: {e_next}")
             return
 
-        # Step 3: LLM Context Refinement (with PostgreSQL batch checkpointing)
-        active_cfg = get_active_llm_config()
-        active_prov = active_cfg.get("provider", "ollama")
-        active_model_name = active_cfg.get("model") or active_cfg.get("ollama_model", "qwen2.5:14b")
-        tasks[task_id].stage = f"{active_prov.upper()} ({active_model_name}) 모델로 문맥 교정 준비 중..."
-        tasks[task_id].progress = 55
-        save_task_state(task_id)
+        # Step 3: LLM Context Refinement (Skipped automatically when 1st-pass STT is already Korean)
+        detected_lang_info = detect_subtitles_language(raw_segments)
+        is_korean_stt = (detected_lang_info.get("code") == "ko")
 
-        checkpoint_path = PROCESSED_DIR / f"{task_id}_checkpoint.json"
-        
-        # Load initial checkpoint from PostgreSQL
-        initial_checkpoint = None
-        try:
-            initial_checkpoint = db.get_checkpoint_segments(task_id)
-        except Exception as e:
-            logger.warning(f"Could not load checkpoint from DB: {e}")
-
-        def on_checkpoint_save(cp_map: Dict[int, str]):
-            try:
-                db.save_checkpoint_segments(task_id, cp_map)
-            except Exception as e:
-                logger.warning(f"Failed to save checkpoint to PostgreSQL: {e}")
-
-        def on_refine_progress(current_batch: int, total_batches: int):
-            percent = 55 + int((current_batch / total_batches) * 35)
-            tasks[task_id].progress = min(percent, 89)
-            cfg = get_active_llm_config()
-            cur_prov = cfg.get("provider", "ollama")
-            cur_llm = cfg.get("model") or cfg.get("ollama_model", "qwen2.5:14b")
-            tasks[task_id].stage = f"{cur_prov.upper()} ({cur_llm}) 자막 교정 중... ({current_batch}/{total_batches} 완료)"
+        if is_korean_stt:
+            logger.info(f"Task {task_id}: 1st-pass STT detected as Korean ({detected_lang_info}). Skipping LLM refinement.")
+            tasks[task_id].stage = "한국어 자막 감지됨 (LLM 정제 생략 후 즉시 자막 생성 중)..."
+            tasks[task_id].progress = 85
+            save_task_state(task_id)
+            refined_segments = refine_subtitles_with_llm(raw_segments)
+        else:
+            active_cfg = get_active_llm_config()
+            active_prov = active_cfg.get("provider", "ollama")
+            active_model_name = active_cfg.get("model") or active_cfg.get("ollama_model", "qwen2.5:14b")
+            tasks[task_id].stage = f"{active_prov.upper()} ({active_model_name}) 모델로 문맥 교정 준비 중..."
+            tasks[task_id].progress = 55
             save_task_state(task_id)
 
-        refined_segments = refine_subtitles_with_llm(
-            raw_segments,
-            progress_callback=on_refine_progress,
-            checkpoint_callback=on_checkpoint_save,
-            initial_checkpoint=initial_checkpoint,
-            checkpoint_path=checkpoint_path
-        )
+            checkpoint_path = PROCESSED_DIR / f"{task_id}_checkpoint.json"
+
+            # Load initial checkpoint from PostgreSQL
+            initial_checkpoint = None
+            try:
+                initial_checkpoint = db.get_checkpoint_segments(task_id)
+            except Exception as e:
+                logger.warning(f"Could not load checkpoint from DB: {e}")
+
+            def on_checkpoint_save(cp_map: Dict[int, str]):
+                try:
+                    db.save_checkpoint_segments(task_id, cp_map)
+                except Exception as e:
+                    logger.warning(f"Failed to save checkpoint to PostgreSQL: {e}")
+
+            def on_refine_progress(current_batch: int, total_batches: int):
+                percent = 55 + int((current_batch / total_batches) * 35)
+                tasks[task_id].progress = min(percent, 89)
+                cfg = get_active_llm_config()
+                cur_prov = cfg.get("provider", "ollama")
+                cur_llm = cfg.get("model") or cfg.get("ollama_model", "qwen2.5:14b")
+                tasks[task_id].stage = f"{cur_prov.upper()} ({cur_llm}) 자막 교정 중... ({current_batch}/{total_batches} 완료)"
+                save_task_state(task_id)
+
+            refined_segments = refine_subtitles_with_llm(
+                raw_segments,
+                progress_callback=on_refine_progress,
+                checkpoint_callback=on_checkpoint_save,
+                initial_checkpoint=initial_checkpoint,
+                checkpoint_path=checkpoint_path
+            )
 
         # Optimize subtitle timing once after LLM refinement (+0.3s clamped extension, 2-line overlap merge, 50ms gap)
         refined_segments = optimize_subtitle_timing(refined_segments, apply_timing_optimization=True)

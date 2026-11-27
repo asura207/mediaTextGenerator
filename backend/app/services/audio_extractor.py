@@ -4,7 +4,7 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-AUDIO_ENHANCE_FILTER = "highpass=f=80,lowpass=f=8000,dynaudnorm=f=150:g=15:p=0.95:m=10.0"
+AUDIO_ENHANCE_FILTER = "highpass=f=70,lowpass=f=8000,dynaudnorm=f=100:g=7:p=0.95:m=15.0"
 
 
 def _extract_audio_ffmpeg(video_path: Path, output_audio_path: Path, use_filter: bool = True) -> Path:

@@ -148,30 +148,33 @@ def _run_transcribe_pass(
     """Executes faster-whisper transcription and word-gap splitting on the given model instance."""
     transcribe_kwargs: Dict[str, Any] = dict(
         beam_size=5,
+        temperature=(0.0, 0.2, 0.4, 0.6, 0.8, 1.0),
         word_timestamps=True,
         vad_filter=True,
         vad_parameters=dict(
-            threshold=0.25,               # Sensitive to quiet speech while preventing BGM noise triggers
-            min_silence_duration_ms=800,  # Prevents cutting mid-breath while splitting genuine pauses
-            speech_pad_ms=500             # Protects initial gasps and trailing exhalations
+            threshold=0.20,               # Captures indistinct/mumbled/whispered speech without clipping
+            min_speech_duration_ms=100,   # Prevents dropping short or slurred utterances (<250ms default)
+            min_silence_duration_ms=600,  # Prevents cutting mid-breath while splitting genuine pauses
+            speech_pad_ms=600             # Protects weak initial consonants and trailing mumbled syllables
         ),
-        no_speech_threshold=0.75,
+        no_speech_threshold=0.90,         # Prevents dropping slurred/breathy pronunciation with elevated no_speech_prob
         compression_ratio_threshold=2.4,
         condition_on_previous_text=False, # Prevents silence/BGM hallucination cascading across segments
         initial_prompt="ああ、あっ、うっ、んっ、きゃあ、はぁ、いや、痛い、すごい、やめて、だめ… 아, 앗, 으윽, 꺄악, 하아, 싫어, 아파, 흑... Oh, Ah, Ugh, Wow"
     )
 
     # Ensure parameter compatibility across faster-whisper versions (log_prob_threshold vs logprob_threshold)
+    # Relaxed to -1.8 so indistinct/mumbled pronunciations with lower token confidence are preserved instead of dropped
     try:
         sig_params = inspect.signature(model.transcribe).parameters
         if "log_prob_threshold" in sig_params:
-            transcribe_kwargs["log_prob_threshold"] = -1.0
+            transcribe_kwargs["log_prob_threshold"] = -1.8
         elif "logprob_threshold" in sig_params:
-            transcribe_kwargs["logprob_threshold"] = -1.0
+            transcribe_kwargs["logprob_threshold"] = -1.8
         else:
-            transcribe_kwargs["log_prob_threshold"] = -1.0
+            transcribe_kwargs["log_prob_threshold"] = -1.8
     except Exception:
-        transcribe_kwargs["log_prob_threshold"] = -1.0
+        transcribe_kwargs["log_prob_threshold"] = -1.8
 
     segments_generator, info = model.transcribe(str(audio_path), **transcribe_kwargs)
     logger.info(f"Detected language '{info.language}' with probability {info.language_probability:.2f}")
@@ -196,7 +199,11 @@ def _run_transcribe_pass(
             continue
 
         words = getattr(s, "words", None)
-        if words and len(words) > 1:
+        words_text_joined = "".join((getattr(x, "word", "") or "") for x in words).strip() if words else ""
+        # Fallback to segment-level text if word-timestamp alignment lost >50% of an indistinctly pronounced utterance
+        use_words = bool(words and words_text_joined and len(words_text_joined) >= max(1, len(text) // 2))
+
+        if use_words and len(words) > 1:
             # Check for internal silence gaps (> 1.8s) between consecutive words
             # Keep RAW word end times here (no premature +0.35s) so overlap detection in optimize_subtitle_timing is exact
             current_words = [words[0]]
@@ -236,7 +243,7 @@ def _run_transcribe_pass(
                         "refined_text": sub_text
                     })
                     idx += 1
-        elif words and len(words) == 1:
+        elif use_words and len(words) == 1:
             w_st = round(max(0.0, words[0].start), 3)
             w_ed = round(max(w_st + 0.15, words[0].end), 3)
             raw_segments.append({

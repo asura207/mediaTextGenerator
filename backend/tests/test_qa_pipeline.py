@@ -841,6 +841,79 @@ class QAPipelineTestSuite(unittest.TestCase):
             "detail": "Demucs(htdemucs) + torch + soundfile 가용성 및 설정 토글 정상 반영 통과",
         })
 
+    def test_13_korean_stt_skips_llm_and_indistinct_speech_recovery(self):
+        """
+        [Case 13] 1차 추출 한국어 자막 LLM 정제 생략 및 부정확한 발음 자막 누락 방어 검증:
+        1) 1차 STT 자막이 한국어일 때 refine_subtitles_with_llm()이 LLM 호출(0회) 없이 즉시 자막을 반환하는지 검증.
+        2) _run_transcribe_pass()가 부정확한 발음 복원을 위한 완화 임계값(log_prob=-1.8, no_speech=0.90,
+           min_speech_duration_ms=100, threshold=0.20)을 적용하고, 단어 타임스탬프 정렬이 일부 깨진 경우에도
+           전체 문장(s.text)을 누락 없이 보존하는지 검증.
+        """
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from app.services.llm_refiner import refine_subtitles_with_llm
+        from app.services.whisper_stt import _run_transcribe_pass
+
+        # 1. 한국어 1차 STT 자막 -> LLM 호출 0회 및 즉시 반환 검증
+        ko_raw_segments = [
+            {"index": 1, "start": 1.0, "end": 2.5, "raw_text": "오늘 날씨가 정말 좋네요.", "refined_text": "오늘 날씨가 정말 좋네요."},
+            {"index": 2, "start": 3.0, "end": 4.8, "raw_text": "네, 산책하기 딱 좋은 날이에요.", "refined_text": "네, 산책하기 딱 좋은 날이에요."},
+        ]
+        llm_call_count = 0
+
+        def forbidden_chat_completion(*args, **kwargs):
+            nonlocal llm_call_count
+            llm_call_count += 1
+            raise AssertionError("한국어 1차 자막은 LLM을 호출하면 안 됩니다!")
+
+        progress_steps = []
+        with patch("app.services.llm_refiner.chat_completion", side_effect=forbidden_chat_completion), \
+             patch("app.services.llm_refiner.get_all_dictionary_map", return_value={}):
+            out_ko = refine_subtitles_with_llm(
+                ko_raw_segments,
+                progress_callback=lambda c, t: progress_steps.append((c, t)),
+            )
+
+        self.assertEqual(llm_call_count, 0)
+        self.assertEqual(out_ko[0]["refined_text"], "오늘 날씨가 정말 좋네요.")
+        self.assertEqual(out_ko[1]["refined_text"], "네, 산책하기 딱 좋은 날이에요.")
+        self.assertEqual(progress_steps, [(1, 1)])
+
+        # 2. 부정확한 발음 임계값 및 words 정렬 유실 시 세그먼트 전체 텍스트 보존 검증
+        captured_kwargs = {}
+
+        class DummyModel:
+            def transcribe(self, audio_path, **kwargs):
+                captured_kwargs.update(kwargs)
+                # words 정렬이 어눌한 발음 때문에 '어...' 2글자만 잡히고 실제 s.text는 15글자인 케이스 시뮬레이션
+                seg1 = SimpleNamespace(
+                    start=1.0,
+                    end=3.2,
+                    text="어... 그러니까 내가 하고 싶은 말은",
+                    words=[SimpleNamespace(start=1.0, end=1.3, word="어...")],
+                )
+                info = SimpleNamespace(language="ko", language_probability=0.95, duration=5.0)
+                return [seg1], info
+
+        recovered_segs = _run_transcribe_pass(DummyModel(), Path("dummy.wav"))
+        self.assertEqual(captured_kwargs.get("no_speech_threshold"), 0.90)
+        self.assertEqual(
+            captured_kwargs.get("log_prob_threshold") or captured_kwargs.get("logprob_threshold"),
+            -1.8,
+        )
+        self.assertEqual(captured_kwargs["vad_parameters"]["threshold"], 0.20)
+        self.assertEqual(captured_kwargs["vad_parameters"]["min_speech_duration_ms"], 100)
+        self.assertEqual(len(recovered_segs), 1)
+        self.assertEqual(recovered_segs[0]["raw_text"], "어... 그러니까 내가 하고 싶은 말은")
+
+        self.__class__.REPORT_ROWS.append({
+            "case": "13. 한국어 1차 자막 LLM 생략 및 부정확한 발음 누락 방어 검증",
+            "status": "PASS",
+            "input": "한국어 STT 2건 + 어눌한 발음(words 정렬 부분 유실 '어...' vs 전체 문장 '어... 그러니까 내가 하고 싶은 말은')",
+            "output": f"LLM호출={llm_call_count}회, 복원문장='{recovered_segs[0]['raw_text']}', log_prob={captured_kwargs.get('log_prob_threshold')}",
+            "detail": "한국어 1차 추출 시 LLM 정제 즉시 생략(0회 호출) 및 부정확 발음 세그먼트 누락 방어 통과",
+        })
+
 
 def run_and_print_report() -> int:
     suite = unittest.TestLoader().loadTestsFromTestCase(QAPipelineTestSuite)

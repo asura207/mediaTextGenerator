@@ -1201,6 +1201,25 @@ def refine_subtitles_with_llm(
     source_lang_hint = detect_batch_source_language(segments)
     logger.info(f"Detected dominant STT source language for Korean translation/refinement: {source_lang_hint}")
 
+    # Requirement 1: If 1st-pass STT subtitles are already Korean, skip LLM refinement and generate subtitles directly
+    if source_lang_hint == "한국어":
+        logger.info("1차 추출된 자막이 한국어(ko)로 감지되어 LLM 정제 단계를 생략하고 즉시 자막으로 생성합니다.")
+        try:
+            dict_map = get_all_dictionary_map()
+        except Exception:
+            dict_map = {}
+        for seg in segments:
+            raw_val = (seg.get("raw_text") or seg.get("refined_text") or seg.get("text") or "").strip()
+            if dict_map and raw_val:
+                raw_val = apply_dictionary_postprocess(raw_val, raw_val, dict_map)
+            seg["refined_text"] = raw_val
+        if progress_callback:
+            try:
+                progress_callback(1, 1)
+            except Exception:
+                pass
+        return segments
+
     provider = get_active_llm_provider()
     client = None
     if provider == "ollama":
