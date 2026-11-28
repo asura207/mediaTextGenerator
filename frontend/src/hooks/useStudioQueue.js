@@ -6,6 +6,7 @@ import {
   syncStudioQueue,
   deleteStudioQueueItem,
   clearCompletedStudioQueue,
+  retryFailedStudioQueue,
   startNextStudioQueueItem,
   addFolderToStudioQueue
 } from '../api/client';
@@ -219,6 +220,50 @@ export function useStudioQueue({ onTaskCompleted }) {
     });
     clearCompletedStudioQueue().catch(() => {});
   }, []);
+
+  // Retry failed items (single item or all failed items)
+  const retryFailedItems = useCallback(
+    async (queueIds = null) => {
+      const idSet = Array.isArray(queueIds) && queueIds.length > 0 ? new Set(queueIds) : null;
+      setQueue((prev) => {
+        const next = prev.map((item) => {
+          const shouldRetry = idSet ? idSet.has(item.id) : item.status === 'FAILED';
+          if (!shouldRetry) return item;
+          return {
+            ...item,
+            status: 'WAITING',
+            uploadProgress: 0,
+            taskId: null,
+            taskData: null,
+            error: null
+          };
+        });
+        queueRef.current = next;
+        return next;
+      });
+
+      const res = await retryFailedStudioQueue(queueIds);
+      if (res?.queue_state?.queue) {
+        const filtered = res.queue_state.queue
+          .filter((it) => it.status !== 'COMPLETED')
+          .map((sItem) => {
+            const restoredFile =
+              fileMapRef.current.get(sItem.id) ||
+              fileMapRef.current.get(`${sItem.filename}_${sItem.size}`) ||
+              fileMapRef.current.get(sItem.filename) ||
+              null;
+            return { ...sItem, file: restoredFile };
+          });
+        queueRef.current = filtered;
+        setQueue(filtered);
+        if (res.queue_state.activeItem) {
+          updateActiveItem(res.queue_state.activeItem);
+        }
+      }
+      return res;
+    },
+    [updateActiveItem]
+  );
 
   // Main Queue Worker & Server Sync Effect
   useEffect(() => {
@@ -581,7 +626,8 @@ export function useStudioQueue({ onTaskCompleted }) {
     addVideos,
     addServerFolder,
     removeQueueItem,
-    clearCompleted
+    clearCompleted,
+    retryFailedItems
   };
 }
 

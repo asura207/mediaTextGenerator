@@ -271,6 +271,7 @@ export default function App() {
                   onAddServerFolder={studioQueue.addServerFolder}
                   onRemoveItem={studioQueue.removeQueueItem}
                   onClearCompleted={studioQueue.clearCompleted}
+                  onRetryFailed={studioQueue.retryFailedItems}
                   onViewCompleted={() => handleMenuSelect('completed')}
                 />
               </div>

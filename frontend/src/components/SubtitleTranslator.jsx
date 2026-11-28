@@ -207,6 +207,7 @@ export default function SubtitleTranslator({ initialTaskId, onOpenInStudio, tran
   const activeItem = translatorQueue?.activeItem;
   const waitingItems = translatorQueue?.waitingItems || [];
   const completedItems = translatorQueue?.completedItems || [];
+  const failedItems = translatorQueue?.failedItems || [];
   const hasQueue = (translatorQueue?.queue?.length || 0) > 0;
 
   // Active item progress & ETA calculation
@@ -450,6 +451,71 @@ export default function SubtitleTranslator({ initialTaskId, onOpenInStudio, tran
                           <span>SRT 다운로드</span>
                         </button>
                       )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Failed Translation Items in Current Session */}
+          {failedItems.length > 0 && (
+            <div className="p-5 rounded-2xl bg-rose-950/20 border border-rose-500/30 space-y-3 shadow-xl">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center space-x-2 text-rose-400">
+                  <AlertCircle className="w-4 h-4" />
+                  <h4 className="text-sm font-bold text-rose-300">
+                    번역 오류 항목 ({failedItems.length}건)
+                  </h4>
+                </div>
+                <div className="flex items-center space-x-2">
+                  <button
+                    type="button"
+                    onClick={() => translatorQueue.retryFailedItems()}
+                    className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs transition shadow-sm"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>오류건 전체 재작업 ({failedItems.length}건)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => translatorQueue.clearCompleted()}
+                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 transition"
+                  >
+                    오류 항목 비우기
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                {failedItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between p-3 rounded-xl bg-slate-900/80 border border-rose-500/30 text-xs gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-200 truncate">{item.filename}</p>
+                      <p className="text-[11px] text-rose-400/90 truncate">
+                        {item.error || '번역 처리 중 오류가 발생했습니다.'}
+                      </p>
+                    </div>
+                    <div className="flex items-center space-x-2 flex-shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => translatorQueue.retryFailedItems([item.id])}
+                        className="flex items-center space-x-1 px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 border border-amber-500/40 font-semibold text-xs transition"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>재작업</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => translatorQueue.removeQueueItem(item.id)}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition"
+                        title="대기열에서 제거"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
                 ))}

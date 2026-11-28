@@ -969,6 +969,76 @@ def clear_completed_studio_queue() -> bool:
         return False
 
 
+def retry_failed_studio_queue_items(queue_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+    """
+    Resets FAILED items in studio_queue_items back to status='WAITING' (clearing task_id and error)
+    and removes their stale FAILED records from transm_tasks so they can be re-executed cleanly.
+    If queue_ids is provided, only those specific items are reset; otherwise all FAILED items are reset.
+    """
+    engine = get_engine()
+    retried_ids: List[str] = []
+    old_task_ids: List[str] = []
+
+    try:
+        with engine.begin() as conn:
+            if queue_ids:
+                clean_qids = [str(q).strip() for q in queue_ids if str(q).strip()]
+                if not clean_qids:
+                    return {"retried_count": 0, "retried_ids": [], "old_task_ids": []}
+                placeholders = [f":qid_{i}" for i in range(len(clean_qids))]
+                params = {f"qid_{i}": qid for i, qid in enumerate(clean_qids)}
+                in_clause = ",".join(placeholders)
+                rows = conn.execute(
+                    text(f"SELECT id, task_id FROM studio_queue_items WHERE id IN ({in_clause});"),
+                    params,
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    text("SELECT id, task_id FROM studio_queue_items WHERE status = 'FAILED';")
+                ).fetchall()
+
+            for r in rows:
+                retried_ids.append(str(r[0]))
+                if r[1]:
+                    old_task_ids.append(str(r[1]))
+
+            if retried_ids:
+                id_placeholders = [f":rid_{i}" for i in range(len(retried_ids))]
+                id_params = {f"rid_{i}": rid for i, rid in enumerate(retried_ids)}
+                id_in_clause = ",".join(id_placeholders)
+                conn.execute(
+                    text(f"""
+                        UPDATE studio_queue_items
+                        SET status = 'WAITING',
+                            task_id = NULL,
+                            error = NULL,
+                            upload_progress = 0,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id IN ({id_in_clause});
+                    """),
+                    id_params,
+                )
+
+            if old_task_ids:
+                t_placeholders = [f":tid_{i}" for i in range(len(old_task_ids))]
+                t_params = {f"tid_{i}": tid for i, tid in enumerate(old_task_ids)}
+                t_in_clause = ",".join(t_placeholders)
+                conn.execute(
+                    text(f"DELETE FROM transm_tasks WHERE task_id IN ({t_in_clause}) AND status = 'FAILED';"),
+                    t_params,
+                )
+
+        logger.info(f"Reset {len(retried_ids)} failed studio queue items back to WAITING (old_tasks={old_task_ids}).")
+        return {
+            "retried_count": len(retried_ids),
+            "retried_ids": retried_ids,
+            "old_task_ids": old_task_ids,
+        }
+    except Exception as e:
+        logger.warning(f"Error retrying failed studio_queue_items: {e}")
+        return {"retried_count": 0, "retried_ids": [], "old_task_ids": []}
+
+
 def update_queue_status_by_task_id(task_id: str, status: str, error: Optional[str] = None, filename: Optional[str] = None) -> bool:
     """Updates status of a queue item associated with a specific task_id (or removes it if COMPLETED)."""
     if status == "COMPLETED":

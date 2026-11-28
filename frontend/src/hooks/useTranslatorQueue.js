@@ -90,6 +90,24 @@ export function useTranslatorQueue({ onTaskCompleted }) {
     setQueue((prev) => prev.filter((item) => item.status !== 'COMPLETED' && item.status !== 'FAILED'));
   }, []);
 
+  // Retry failed translation items (single item or all failed items)
+  const retryFailedItems = useCallback((targetIds = null) => {
+    const idSet = Array.isArray(targetIds) && targetIds.length > 0 ? new Set(targetIds) : null;
+    setQueue((prev) =>
+      prev.map((item) => {
+        const shouldRetry = idSet ? idSet.has(item.id) : item.status === 'FAILED';
+        if (!shouldRetry) return item;
+        return {
+          ...item,
+          status: 'WAITING',
+          taskId: null,
+          taskData: null,
+          error: null
+        };
+      })
+    );
+  }, []);
+
   // Main Translation Queue Worker
   useEffect(() => {
     let timerId = null;
@@ -184,18 +202,25 @@ export function useTranslatorQueue({ onTaskCompleted }) {
   }, []);
 
   const activeItem = queue.find((it) => it.status === 'STARTING' || it.status === 'PROCESSING') || null;
-  const waitingCount = queue.filter((it) => it.status === 'WAITING').length;
+  const waitingItems = queue.filter((it) => it.status === 'WAITING');
+  const completedItems = queue.filter((it) => it.status === 'COMPLETED');
+  const failedItems = queue.filter((it) => it.status === 'FAILED');
+  const waitingCount = waitingItems.length;
   const isBusy = !!activeItem;
 
   return {
     queue,
     activeItem,
+    waitingItems,
+    completedItems,
+    failedItems,
     waitingCount,
     isBusy,
     addSrtFiles,
     addExistingTask,
     removeQueueItem,
-    clearCompleted
+    clearCompleted,
+    retryFailedItems
   };
 }
 

@@ -914,6 +914,77 @@ class QAPipelineTestSuite(unittest.TestCase):
             "detail": "한국어 1차 추출 시 LLM 정제 즉시 생략(0회 호출) 및 부정확 발음 세그먼트 누락 방어 통과",
         })
 
+    def test_14_retry_failed_studio_queue_items(self):
+        """
+        [Case 14] 오류 발생 항목(FAILED) 개별 및 전체 재작업(WAITING 전환) 검증:
+        retry_failed_studio_queue_items()가 특정 queue_ids 지정 시 해당 항목만, 미지정 시 전체 FAILED 항목을
+        WAITING 상태(task_id=NULL, error=NULL)로 초기화하고 transm_tasks의 FAILED 레코드를 정리하는지 검증.
+        """
+        orig_engine = db_module._engine
+        orig_is_sqlite = db_module._is_sqlite
+        orig_db_name = db_module._connected_db_name
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            temp_db_path = tmp_path / "qa_test_retry_failed.sqlite3"
+            try:
+                test_engine = create_engine(
+                    f"sqlite:///{temp_db_path.as_posix()}",
+                    connect_args={"check_same_thread": False, "timeout": 30.0},
+                )
+                db_module._configure_sqlite_pragma(test_engine)
+                db_module._engine = test_engine
+                db_module._is_sqlite = True
+                db_module._connected_db_name = str(temp_db_path)
+                init_db()
+
+                db_module.upsert_task("t_fail_1", "ep01.mp4", "FAILED", "오류", 30, error="FFmpeg error")
+                db_module.upsert_task("t_fail_2", "ep02.mp4", "FAILED", "오류", 45, error="LLM timeout")
+                db_module.upsert_studio_queue_items([
+                    {"id": "q_fail_1", "filename": "ep01.mp4", "size": 1000, "status": "FAILED", "task_id": "t_fail_1", "error": "FFmpeg error"},
+                    {"id": "q_fail_2", "filename": "ep02.mp4", "size": 2000, "status": "FAILED", "task_id": "t_fail_2", "error": "LLM timeout"},
+                    {"id": "q_wait_3", "filename": "ep03.mp4", "size": 3000, "status": "WAITING", "task_id": None, "error": None},
+                ])
+
+                # 1. 단건 재작업 (q_fail_1)
+                res_single = db_module.retry_failed_studio_queue_items(["q_fail_1"])
+                self.assertEqual(res_single["retried_count"], 1)
+                self.assertEqual(res_single["retried_ids"], ["q_fail_1"])
+                self.assertEqual(res_single["old_task_ids"], ["t_fail_1"])
+                self.assertIsNone(db_module.get_task("t_fail_1"))
+                self.assertIsNotNone(db_module.get_task("t_fail_2"))
+
+                q_after_single = {it["id"]: it for it in db_module.get_studio_queue()}
+                self.assertEqual(q_after_single["q_fail_1"]["status"], "WAITING")
+                self.assertIsNone(q_after_single["q_fail_1"]["task_id"])
+                self.assertIsNone(q_after_single["q_fail_1"]["error"])
+                self.assertEqual(q_after_single["q_fail_2"]["status"], "FAILED")
+
+                # 2. 남은 전체 오류건 재작업 (queue_ids=None)
+                res_all = db_module.retry_failed_studio_queue_items(None)
+                self.assertEqual(res_all["retried_count"], 1)
+                self.assertEqual(res_all["retried_ids"], ["q_fail_2"])
+                self.assertIsNone(db_module.get_task("t_fail_2"))
+
+                q_after_all = {it["id"]: it for it in db_module.get_studio_queue()}
+                self.assertEqual(q_after_all["q_fail_2"]["status"], "WAITING")
+                self.assertIsNone(q_after_all["q_fail_2"]["task_id"])
+                self.assertIsNone(q_after_all["q_fail_2"]["error"])
+
+                test_engine.dispose()
+            finally:
+                db_module._engine = orig_engine
+                db_module._is_sqlite = orig_is_sqlite
+                db_module._connected_db_name = orig_db_name
+
+        self.__class__.REPORT_ROWS.append({
+            "case": "14. 오류 발생 항목(FAILED) 개별·전체 재작업 검증",
+            "status": "PASS",
+            "input": "q_fail_1(FAILED), q_fail_2(FAILED), q_wait_3(WAITING)",
+            "output": f"단건재작업={res_single['retried_ids']}, 전체재작업={res_all['retried_ids']} -> 전원 WAITING 전환",
+            "detail": "개별 및 전체 오류건 WAITING 초기화(task_id/error 해제) 및 실패 태스크 정리 통과",
+        })
+
 
 def run_and_print_report() -> int:
     suite = unittest.TestLoader().loadTestsFromTestCase(QAPipelineTestSuite)

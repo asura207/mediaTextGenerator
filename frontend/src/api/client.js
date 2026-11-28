@@ -221,6 +221,12 @@ export const clearCompletedStudioQueue = async () => {
   return response.data;
 };
 
+export const retryFailedStudioQueue = async (queueIds = null) => {
+  const payload = Array.isArray(queueIds) && queueIds.length > 0 ? { queue_ids: queueIds } : {};
+  const response = await api.post('/studio-queue/retry-failed', payload);
+  return response.data;
+};
+
 export const startNextStudioQueueItem = async () => {
   const response = await api.post('/studio-queue/start-next');
   return response.data;

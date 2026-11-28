@@ -1914,6 +1914,43 @@ async def clear_completed_studio_queue_endpoint():
     return {"cleared": True}
 
 
+class RetryFailedQueueRequest(BaseModel):
+    queue_ids: Optional[List[str]] = None
+
+
+@router.post("/studio-queue/retry-failed")
+async def retry_failed_studio_queue_endpoint(
+    background_tasks: BackgroundTasks,
+    payload: Optional[RetryFailedQueueRequest] = None,
+):
+    """
+    Resets FAILED items in the studio queue (either specific queue_ids or all FAILED items)
+    back to WAITING, clears stale FAILED task state, and automatically starts the next waiting item if idle.
+    """
+    target_ids = payload.queue_ids if payload and payload.queue_ids else None
+    res = await run_in_threadpool(db.retry_failed_studio_queue_items, target_ids)
+
+    for old_tid in res.get("old_task_ids", []):
+        tasks.pop(old_tid, None)
+        task_srt_paths.pop(old_tid, None)
+
+    start_res = None
+    try:
+        start_res = auto_start_next_waiting_item(background_tasks)
+    except Exception as e:
+        logger.warning(f"Failed to auto-start next item after retry-failed: {e}")
+
+    queue_state = await get_studio_queue_endpoint()
+    cnt = res.get("retried_count", 0)
+    return {
+        "retried_count": cnt,
+        "retried_ids": res.get("retried_ids", []),
+        "auto_started": start_res,
+        "queue_state": queue_state,
+        "message": f"오류 항목 {cnt}건이 대기열(WAITING)로 전환되어 재작업을 시작합니다." if cnt > 0 else "재작업할 오류 항목이 없습니다.",
+    }
+
+
 @router.post("/studio-queue/start-next")
 async def start_next_queue_item_endpoint(background_tasks: BackgroundTasks):
     """

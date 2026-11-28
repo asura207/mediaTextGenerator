@@ -47,12 +47,14 @@ export default function VideoUploader({
   onAddServerFolder,
   onRemoveItem,
   onClearCompleted,
+  onRetryFailed,
   onViewCompleted
 }) {
   const [dragActive, setDragActive] = useState(false);
   const [warningMsg, setWarningMsg] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
   const [copiedErrorId, setCopiedErrorId] = useState(null);
+  const [retryingId, setRetryingId] = useState(null);
   const [isScanningFolder, setIsScanningFolder] = useState(false);
   const [scanStatusMsg, setScanStatusMsg] = useState('');
 
@@ -134,6 +136,26 @@ export default function VideoUploader({
       setTimeout(() => {
         setCopiedErrorId((prev) => (prev === 'ALL_ERRORS' ? null : prev));
       }, 2500);
+    }
+  };
+
+  const handleRetryFailed = async (targetIds = null, label = '') => {
+    if (!onRetryFailed || retryingId) return;
+    const lockKey = Array.isArray(targetIds) && targetIds.length === 1 ? targetIds[0] : 'ALL_FAILED';
+    setRetryingId(lockKey);
+    setWarningMsg('');
+    try {
+      const res = await onRetryFailed(targetIds);
+      const cnt = res?.retried_count ?? (Array.isArray(targetIds) ? targetIds.length : failedItems.length);
+      setInfoMsg(
+        label
+          ? `'${label}' 항목을 대기열(WAITING)로 전환하여 재작업을 시작합니다.`
+          : `오류 항목 ${cnt}건을 대기열(WAITING)로 전환하여 재작업을 시작합니다.`
+      );
+    } catch (err) {
+      setWarningMsg(err.response?.data?.detail || err.message || '오류 항목 재작업 요청 중 문제가 발생했습니다.');
+    } finally {
+      setRetryingId(null);
     }
   };
 
@@ -841,6 +863,20 @@ export default function VideoUploader({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                onClick={() => handleRetryFailed(null)}
+                disabled={Boolean(retryingId)}
+                className="flex items-center space-x-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 transition shadow-md shadow-amber-500/20 whitespace-nowrap"
+                title="오류가 발생한 모든 항목을 대기열로 되돌려 다시 자막 생성을 시도합니다"
+              >
+                {retryingId === 'ALL_FAILED' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0" />
+                ) : (
+                  <RotateCcw className="w-3.5 h-3.5 flex-shrink-0" />
+                )}
+                <span>오류건 전체 재작업 ({failedItems.length}건)</span>
+              </button>
+              <button
+                type="button"
                 onClick={handleCopyAllErrors}
                 className={`flex items-center space-x-1.5 px-3 py-2 text-xs font-semibold rounded-xl border transition whitespace-nowrap ${
                   copiedErrorId === 'ALL_ERRORS'
@@ -1110,28 +1146,44 @@ export default function VideoUploader({
                       </span>
                     )}
                     {isFailed && (
-                      <button
-                        type="button"
-                        onClick={() => handleCopyError(item)}
-                        className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition shadow-sm ${
-                          isErrorCopied
-                            ? 'bg-emerald-600 text-white border-emerald-500'
-                            : 'bg-rose-600/25 hover:bg-rose-600/40 text-rose-200 border-rose-500/40'
-                        }`}
-                        title="오류 상세 내용을 복사하여 질문하기"
-                      >
-                        {isErrorCopied ? (
-                          <>
-                            <Check className="w-3.5 h-3.5" />
-                            <span>복사됨!</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3.5 h-3.5" />
-                            <span>오류 복사</span>
-                          </>
-                        )}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleRetryFailed([item.id], item.filename)}
+                          disabled={Boolean(retryingId)}
+                          className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 border border-amber-500/40 disabled:opacity-50 transition shadow-sm"
+                          title="이 항목을 다시 대기열에 등록하여 재작업을 시도합니다"
+                        >
+                          {retryingId === item.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <RotateCcw className="w-3.5 h-3.5" />
+                          )}
+                          <span>재작업</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyError(item)}
+                          className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition shadow-sm ${
+                            isErrorCopied
+                              ? 'bg-emerald-600 text-white border-emerald-500'
+                              : 'bg-rose-600/25 hover:bg-rose-600/40 text-rose-200 border-rose-500/40'
+                          }`}
+                          title="오류 상세 내용을 복사하여 질문하기"
+                        >
+                          {isErrorCopied ? (
+                            <>
+                              <Check className="w-3.5 h-3.5" />
+                              <span>복사됨!</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>오류 복사</span>
+                            </>
+                          )}
+                        </button>
+                      </>
                     )}
                     {!isCurrent && (
                       <button
