@@ -61,6 +61,16 @@ export const deduplicateCompletedTasks = async () => {
   return response.data;
 };
 
+export const repairEllipsisCompletedTasks = async () => {
+  const response = await api.post('/completed-tasks/repair-ellipsis');
+  return response.data;
+};
+
+export const getRepairEllipsisStatus = async () => {
+  const response = await api.get('/completed-tasks/repair-ellipsis/status');
+  return response.data;
+};
+
 export const updateSubtitles = async (taskId, subtitles) => {
   const response = await api.put(`/tasks/${taskId}/subtitles`, { subtitles });
   return response.data;

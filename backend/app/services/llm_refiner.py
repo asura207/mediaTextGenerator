@@ -1047,6 +1047,113 @@ def _direct_plain_korean_translate(raw_text: str, dict_map: Optional[Dict[str, s
     return None
 
 
+def _batch_plain_korean_translate(
+    batch_segments: List[Dict[str, Any]],
+    dict_map: Optional[Dict[str, str]] = None,
+    source_lang_hint: str = "외국어",
+) -> Dict[int, str]:
+    """
+    Fast plain-text batch translation for repairing '...' segments without GBNF JSON overhead.
+    Uses '[ID] Text' line format and falls back to _direct_plain_korean_translate for any missed line.
+    """
+    dict_map = dict_map or {}
+    out_map: Dict[int, str] = {}
+    llm_needed: List[Dict[str, Any]] = []
+
+    for seg in batch_segments:
+        sid = seg.get("index")
+        raw_clean = str(seg.get("raw_text") or "").strip()
+        if sid is None or not raw_clean:
+            continue
+        fh = fast_translate_short(raw_clean) or transliterate_kana_to_hangul(raw_clean)
+        if fh and not is_ellipsis_only(fh):
+            if dict_map:
+                fh = apply_dictionary_postprocess(raw_clean, fh, dict_map)
+            out_map[sid] = fh
+        else:
+            llm_needed.append(seg)
+
+    if not llm_needed:
+        return out_map
+
+    if len(llm_needed) == 1:
+        only = llm_needed[0]
+        sid = only["index"]
+        raw_clean = str(only.get("raw_text") or "").strip()
+        res = _direct_plain_korean_translate(raw_clean, dict_map) or refine_single_segment_fallback(
+            None, sid, raw_clean, dict_map, source_lang_hint
+        )
+        if res and not is_ellipsis_only(res):
+            out_map[sid] = res
+        return out_map
+
+    dict_section = build_refiner_dict_section(llm_needed, dict_map)
+    numbered_lines = "\n".join(
+        f"[{s['index']}] {str(s.get('raw_text') or '').replace(chr(10), ' ').strip()}"
+        for s in llm_needed
+    )
+    try:
+        resp = chat_completion(
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "당신은 영화·애니메이션 자막 전문 한국어 번역가입니다. "
+                        f"입력된 각 '[번호] {source_lang_hint} 대사'를 자연스러운 한국어(한글) 구어체 자막으로 번역해 "
+                        "반드시 동일한 '[번호] 한국어 자막' 형식으로 한 줄에 하나씩 출력하세요. "
+                        "인명과 고유명사는 반드시 한글 발음으로 음차 표기하고, 설명이나 빈 줄은 추가하지 마세요."
+                        f"{dict_section}"
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": "[1] Come on, you want me to cut my hand off or what?\n[2] Closest ones in Washington.",
+                },
+                {
+                    "role": "assistant",
+                    "content": "[1] 이봐, 내 손을 자르라는 거야 뭐야?\n[2] 가장 가까운 곳은 워싱턴에 있어.",
+                },
+                {"role": "user", "content": numbered_lines},
+            ],
+            temperature=0.2,
+            format_json=False,
+            max_tokens=1024,
+            timeout=50.0,
+            max_retries=2,
+        )
+        raw_by_id = {s["index"]: str(s.get("raw_text") or "").strip() for s in llm_needed}
+        for line in str(resp or "").splitlines():
+            m = re.match(r"^\s*\[?(\d+)[\]\.\:\)]\s*(.+)$", line.strip())
+            if not m:
+                continue
+            sid = int(m.group(1))
+            if sid not in raw_by_id:
+                continue
+            cand = normalize_cjk_punctuation(m.group(2).strip()).strip(' "\'“”‘’')
+            raw_orig = raw_by_id[sid]
+            if dict_map and cand:
+                cand = apply_dictionary_postprocess(raw_orig, cand, dict_map)
+            san = sanitize_subtitle_text(raw_orig, cand)
+            if san and not is_ellipsis_only(san) and is_valid_korean_result(raw_orig, san, dict_map):
+                out_map[sid] = san
+            elif cand and RE_KOREAN.search(cand) and not _has_non_korean_unicode_script(cand) and not is_ellipsis_only(cand):
+                out_map[sid] = cand
+    except Exception as e:
+        logger.debug(f"Plain batch translation failed: {e}")
+
+    for seg in llm_needed:
+        sid = seg["index"]
+        if sid not in out_map or is_ellipsis_only(out_map[sid]):
+            raw_clean = str(seg.get("raw_text") or "").strip()
+            fb = _direct_plain_korean_translate(raw_clean, dict_map) or refine_single_segment_fallback(
+                None, sid, raw_clean, dict_map, source_lang_hint
+            )
+            if fb and not is_ellipsis_only(fb):
+                out_map[sid] = fb
+
+    return out_map
+
+
 def _pivot_translate_via_english(raw_text: str) -> Optional[str]:
     """
     Two-step pivot translation: foreign text -> English -> Korean.

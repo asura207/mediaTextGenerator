@@ -49,6 +49,8 @@ from app.services.llm_refiner import (
     refine_subtitles_with_llm,
     refine_subtitles_batch,
     refine_single_segment_fallback,
+    _batch_plain_korean_translate,
+    _direct_plain_korean_translate,
     detect_batch_source_language,
     _has_any_unicode_letter,
     is_ellipsis_only,
@@ -774,6 +776,14 @@ async def deduplicate_completed_tasks_endpoint():
 
 
 _ellipsis_repair_lock = threading.Lock()
+_ellipsis_repair_status: Dict[str, Any] = {
+    "running": False,
+    "total_tasks": 0,
+    "processed_tasks": 0,
+    "repaired_tasks": 0,
+    "repaired_segments": 0,
+    "current_filename": "",
+}
 
 
 def _segment_has_untranslated_ellipsis(raw_text: str, refined_text: str) -> bool:
@@ -836,14 +846,9 @@ def repair_ellipsis_for_task(task_id: str) -> int:
                     bad_raw_segs.append(s)
 
             if bad_raw_segs:
-                for i in range(0, len(bad_raw_segs), 10):
-                    chunk = bad_raw_segs[i:i + 10]
-                    if len(chunk) == 1:
-                        only = chunk[0]
-                        fixed = refine_single_segment_fallback(None, only["index"], only.get("raw_text", ""), dict_map, source_hint)
-                        res_map = {only["index"]: fixed}
-                    else:
-                        res_map = refine_subtitles_batch(None, chunk, dict_map, source_hint)
+                for i in range(0, len(bad_raw_segs), 12):
+                    chunk = bad_raw_segs[i:i + 12]
+                    res_map = _batch_plain_korean_translate(chunk, dict_map, source_hint)
                     for seg_item in chunk:
                         sid = seg_item["index"]
                         new_val = res_map.get(sid, "")
@@ -886,8 +891,10 @@ def repair_ellipsis_for_task(task_id: str) -> int:
                         tl = t_lines[idx] if idx < len(t_lines) else ""
                         tl_core = re.sub(r"^(?:[-―—•·]+\s*)+", "", tl).strip()
                         if _has_any_unicode_letter(rl_core) and is_ellipsis_only(tl_core):
-                            fixed_line = raw_to_cp.get(rl_core) or refine_single_segment_fallback(
-                                None, s.get("index", idx + 1), rl_core, dict_map, source_hint
+                            fixed_line = (
+                                raw_to_cp.get(rl_core)
+                                or _direct_plain_korean_translate(rl_core, dict_map)
+                                or refine_single_segment_fallback(None, s.get("index", idx + 1), rl_core, dict_map, source_hint)
                             )
                             new_lines.append(f"- {fixed_line}" if len(r_lines) > 1 else fixed_line)
                         else:
@@ -895,8 +902,10 @@ def repair_ellipsis_for_task(task_id: str) -> int:
                     fixed_full = "\n".join(new_lines)
                 else:
                     r_core = re.sub(r"^(?:[-―—•·]+\s*)+", "", r_txt).strip()
-                    fixed_full = raw_to_cp.get(r_core) or refine_single_segment_fallback(
-                        None, s.get("index", 1), r_core, dict_map, source_hint
+                    fixed_full = (
+                        raw_to_cp.get(r_core)
+                        or _direct_plain_korean_translate(r_core, dict_map)
+                        or refine_single_segment_fallback(None, s.get("index", 1), r_core, dict_map, source_hint)
                     )
 
                 if fixed_full and not is_ellipsis_only(fixed_full):
@@ -939,32 +948,51 @@ def repair_ellipsis_for_task(task_id: str) -> int:
 def repair_all_completed_ellipsis_tasks(max_tasks: Optional[int] = None) -> Dict[str, Any]:
     """Scans completed tasks and repairs any '...' subtitle segments where Whisper raw_text exists."""
     if not _ellipsis_repair_lock.acquire(blocking=False):
-        return {"status": "already_running", "repaired_tasks": 0, "repaired_segments": 0}
+        return {**_ellipsis_repair_status, "status": "already_running"}
     try:
         completed = db.get_completed_tasks(limit=5000)
+        _ellipsis_repair_status.update({
+            "running": True,
+            "total_tasks": len(completed),
+            "processed_tasks": 0,
+            "repaired_tasks": 0,
+            "repaired_segments": 0,
+            "current_filename": "",
+        })
         repaired_tasks = 0
         repaired_segments = 0
-        for ct in completed:
-            # Yield priority if an active studio video task is currently processing
+        for idx, ct in enumerate(completed, start=1):
             has_active_job = any(t.status in ("PROCESSING", "UPLOADING") for t in tasks.values())
             if has_active_job and max_tasks is None:
                 time.sleep(0.5)
             tid = ct.get("task_id")
+            _ellipsis_repair_status["processed_tasks"] = idx
+            _ellipsis_repair_status["current_filename"] = ct.get("filename") or ""
             if not tid:
                 continue
             cnt = repair_ellipsis_for_task(tid)
             if cnt > 0:
                 repaired_tasks += 1
                 repaired_segments += cnt
+                _ellipsis_repair_status["repaired_tasks"] = repaired_tasks
+                _ellipsis_repair_status["repaired_segments"] = repaired_segments
                 if max_tasks and repaired_tasks >= max_tasks:
                     break
+        _ellipsis_repair_status["running"] = False
+        _ellipsis_repair_status["current_filename"] = ""
         return {
             "status": "completed",
-            "repaired_tasks": repaired_tasks,
-            "repaired_segments": repaired_segments,
+            **_ellipsis_repair_status,
         }
     finally:
+        _ellipsis_repair_status["running"] = False
         _ellipsis_repair_lock.release()
+
+
+@router.get("/completed-tasks/repair-ellipsis/status")
+async def get_repair_ellipsis_status_endpoint():
+    """Returns live progress of background '...' subtitle repair."""
+    return _ellipsis_repair_status
 
 
 @router.post("/completed-tasks/repair-ellipsis")
@@ -975,10 +1003,12 @@ async def repair_ellipsis_completed_tasks_endpoint(background_tasks: BackgroundT
     """
     if sync:
         return await run_in_threadpool(repair_all_completed_ellipsis_tasks)
-    background_tasks.add_task(repair_all_completed_ellipsis_tasks)
+    if not _ellipsis_repair_status.get("running"):
+        threading.Thread(target=repair_all_completed_ellipsis_tasks, daemon=True).start()
     return {
         "status": "started",
-        "message": "기존 완료 작업 중 '...'으로 번역된 자막을 백그라운드에서 정상 번역으로 자동 복구하고 있습니다."
+        **_ellipsis_repair_status,
+        "message": "기존 완료 작업 중 '...'으로 번역된 자막을 백그라운드에서 정상 번역으로 복구하고 있습니다."
     }
 
 

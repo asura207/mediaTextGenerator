@@ -29,6 +29,8 @@ import {
   getCompletedTasks,
   syncCompletedTasksFromDisk,
   deduplicateCompletedTasks,
+  repairEllipsisCompletedTasks,
+  getRepairEllipsisStatus,
   downloadSrtFile,
   getTaskStatus,
   deleteTask,
@@ -61,6 +63,7 @@ export default function CompletedList({ onNewTask, onTranslateTask }) {
   const [isBatchDownloadingSelected, setIsBatchDownloadingSelected] = useState(false);
   const [isSyncingDisk, setIsSyncingDisk] = useState(false);
   const [isDeduplicating, setIsDeduplicating] = useState(false);
+  const [repairStatus, setRepairStatus] = useState(null);
   const playerRef = useRef(null);
   const queryClient = useQueryClient();
 
@@ -534,6 +537,28 @@ export default function CompletedList({ onNewTask, onTranslateTask }) {
     }
   };
 
+  useEffect(() => {
+    let timer = null;
+    const pollRepair = async () => {
+      try {
+        const st = await getRepairEllipsisStatus();
+        setRepairStatus(st);
+      } catch (_) {}
+    };
+    pollRepair();
+    timer = setInterval(pollRepair, 3000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const handleRepairEllipsis = async () => {
+    try {
+      const res = await repairEllipsisCompletedTasks();
+      setRepairStatus(res);
+    } catch (err) {
+      alert("'...' 자막 복구 요청 중 오류가 발생했습니다: " + (err.response?.data?.detail || err.message));
+    }
+  };
+
   const renderDeleteModal = () => {
     if (!deleteModalState.isOpen) return null;
     const { scope, task } = deleteModalState;
@@ -851,6 +876,20 @@ export default function CompletedList({ onNewTask, onTranslateTask }) {
               )}
             </button>
           )}
+
+          <button
+            onClick={handleRepairEllipsis}
+            disabled={repairStatus?.running || isFetching}
+            className="flex items-center space-x-1.5 px-3 py-2 text-xs font-medium text-purple-300 hover:text-white bg-purple-950/40 hover:bg-purple-900/60 border border-purple-700/50 rounded-xl transition-all shadow-sm disabled:opacity-70"
+            title="Whisper 원문이 있음에도 '...'으로 번역된 자막 세그먼트를 찾아 정상 한국어 번역으로 복구합니다"
+          >
+            <Sparkles className={`w-3.5 h-3.5 ${repairStatus?.running ? 'animate-spin text-purple-400' : 'text-purple-400'}`} />
+            <span>
+              {repairStatus?.running
+                ? `'...' 복구 중 (${repairStatus.processed_tasks || 0}/${repairStatus.total_tasks || 0} · ${repairStatus.repaired_segments || 0}문장)`
+                : "'...' 자막 복구"}
+            </span>
+          </button>
 
           <button
             onClick={handleDeduplicate}
