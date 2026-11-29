@@ -45,7 +45,14 @@ from app.models import (
 from app.services.audio_extractor import extract_audio
 from app.services.vocal_separator import separate_vocals_to_wav, is_vocal_separation_available
 from app.services.whisper_stt import transcribe_audio
-from app.services.llm_refiner import refine_subtitles_with_llm
+from app.services.llm_refiner import (
+    refine_subtitles_with_llm,
+    refine_subtitles_batch,
+    refine_single_segment_fallback,
+    detect_batch_source_language,
+    _has_any_unicode_letter,
+    is_ellipsis_only,
+)
 from app.services.srt_generator import generate_srt_file, optimize_subtitle_timing
 from app.services.language_detector import detect_subtitles_language, detect_text_language
 from app.services.subtitle_translator import translate_subtitles_list, TARGET_LANG_NAMES
@@ -766,9 +773,223 @@ async def deduplicate_completed_tasks_endpoint():
     return await run_in_threadpool(db.deduplicate_completed_tasks)
 
 
+_ellipsis_repair_lock = threading.Lock()
+
+
+def _segment_has_untranslated_ellipsis(raw_text: str, refined_text: str) -> bool:
+    """Returns True if raw_text has real letters while refined_text (or one of its 2 speaker lines) is '...'."""
+    r_str = str(raw_text or "").strip()
+    t_str = str(refined_text or "").strip()
+    if not _has_any_unicode_letter(r_str):
+        return False
+    if is_ellipsis_only(t_str):
+        return True
+    if "\n" in r_str and "\n" in t_str:
+        r_lines = [re.sub(r"^(?:[-―—•·]+\s*)+", "", l).strip() for l in r_str.splitlines() if l.strip()]
+        t_lines = [re.sub(r"^(?:[-―—•·]+\s*)+", "", l).strip() for l in t_str.splitlines() if l.strip()]
+        for idx, rl in enumerate(r_lines):
+            tl = t_lines[idx] if idx < len(t_lines) else ""
+            if _has_any_unicode_letter(rl) and is_ellipsis_only(tl):
+                return True
+    return False
+
+
+def repair_ellipsis_for_task(task_id: str) -> int:
+    """
+    Finds any segment in a completed task whose Whisper raw_text has real dialogue
+    yet refined_text/checkpoint came out as '...', re-translates only those segments,
+    and updates PostgreSQL (subtitles + checkpoint) and the .srt file on disk.
+    Returns the number of repaired segments.
+    """
+    try:
+        db_task = db.get_task(task_id)
+        if not db_task:
+            return 0
+
+        subs_raw = db_task.get("subtitles")
+        if isinstance(subs_raw, str):
+            try:
+                subs_raw = json.loads(subs_raw)
+            except Exception:
+                subs_raw = None
+
+        raw_segments = db.get_raw_segments(task_id) or []
+        cp_map = db.get_checkpoint_segments(task_id) or {}
+
+        # Load dictionary once
+        try:
+            dict_map = db.get_all_dictionary_map()
+        except Exception:
+            dict_map = {}
+
+        repaired_count = 0
+
+        # 1. Repair any '...' entries in checkpoint_segments using raw_segments
+        if raw_segments and cp_map:
+            source_hint = detect_batch_source_language(raw_segments)
+            bad_raw_segs = []
+            for s in raw_segments:
+                sid = s.get("index")
+                r_txt = str(s.get("raw_text") or "").strip()
+                c_txt = str(cp_map.get(sid, "") or "").strip()
+                if sid is not None and _has_any_unicode_letter(r_txt) and is_ellipsis_only(c_txt):
+                    bad_raw_segs.append(s)
+
+            if bad_raw_segs:
+                for i in range(0, len(bad_raw_segs), 10):
+                    chunk = bad_raw_segs[i:i + 10]
+                    if len(chunk) == 1:
+                        only = chunk[0]
+                        fixed = refine_single_segment_fallback(None, only["index"], only.get("raw_text", ""), dict_map, source_hint)
+                        res_map = {only["index"]: fixed}
+                    else:
+                        res_map = refine_subtitles_batch(None, chunk, dict_map, source_hint)
+                    for seg_item in chunk:
+                        sid = seg_item["index"]
+                        new_val = res_map.get(sid, "")
+                        if new_val and not is_ellipsis_only(new_val):
+                            cp_map[sid] = new_val
+                            repaired_count += 1
+                try:
+                    db.save_checkpoint_segments(task_id, cp_map)
+                    cp_path = PROCESSED_DIR / f"{task_id}_checkpoint.json"
+                    with open(cp_path, "w", encoding="utf-8") as f:
+                        json.dump(cp_map, f, ensure_ascii=False, indent=2)
+                except Exception:
+                    pass
+
+        # 2. Repair any '...' entries in saved final subtitles (including 2-line merged segments)
+        if subs_raw and isinstance(subs_raw, list):
+            source_hint = detect_batch_source_language(subs_raw)
+            dirty_subs = False
+            # Map raw_text -> repaired translation from cp_map for instant reuse
+            raw_to_cp: Dict[str, str] = {}
+            for s in raw_segments:
+                sid = s.get("index")
+                rt = str(s.get("raw_text") or "").strip()
+                ct = str(cp_map.get(sid, "") or "").strip()
+                if rt and ct and not is_ellipsis_only(ct):
+                    raw_to_cp[rt] = ct
+
+            for s in subs_raw:
+                r_txt = str(s.get("raw_text") or "").strip()
+                t_txt = str(s.get("refined_text") or s.get("text") or "").strip()
+                if not _segment_has_untranslated_ellipsis(r_txt, t_txt):
+                    continue
+
+                if "\n" in r_txt:
+                    r_lines = [l.strip() for l in r_txt.splitlines() if l.strip()]
+                    t_lines = [l.strip() for l in t_txt.splitlines() if l.strip()]
+                    new_lines = []
+                    for idx, rl in enumerate(r_lines):
+                        rl_core = re.sub(r"^(?:[-―—•·]+\s*)+", "", rl).strip()
+                        tl = t_lines[idx] if idx < len(t_lines) else ""
+                        tl_core = re.sub(r"^(?:[-―—•·]+\s*)+", "", tl).strip()
+                        if _has_any_unicode_letter(rl_core) and is_ellipsis_only(tl_core):
+                            fixed_line = raw_to_cp.get(rl_core) or refine_single_segment_fallback(
+                                None, s.get("index", idx + 1), rl_core, dict_map, source_hint
+                            )
+                            new_lines.append(f"- {fixed_line}" if len(r_lines) > 1 else fixed_line)
+                        else:
+                            new_lines.append(f"- {tl_core}" if len(r_lines) > 1 else tl_core)
+                    fixed_full = "\n".join(new_lines)
+                else:
+                    r_core = re.sub(r"^(?:[-―—•·]+\s*)+", "", r_txt).strip()
+                    fixed_full = raw_to_cp.get(r_core) or refine_single_segment_fallback(
+                        None, s.get("index", 1), r_core, dict_map, source_hint
+                    )
+
+                if fixed_full and not is_ellipsis_only(fixed_full):
+                    s["refined_text"] = fixed_full
+                    if "text" in s:
+                        s["text"] = fixed_full
+                    dirty_subs = True
+                    if repaired_count == 0:
+                        repaired_count += 1
+
+            if dirty_subs:
+                try:
+                    db.save_subtitles(task_id, subs_raw)
+                except Exception as e_db:
+                    logger.warning(f"Failed to save repaired subtitles to DB for {task_id}: {e_db}")
+
+                target_srt_paths = set()
+                if db_task.get("srt_path"):
+                    target_srt_paths.add(Path(db_task["srt_path"]))
+                target_srt_paths.add(PROCESSED_DIR / f"{task_id}.srt")
+
+                for sp in target_srt_paths:
+                    try:
+                        if sp.parent.exists():
+                            generate_srt_file(subs_raw, sp, optimize=False, apply_timing_optimization=False)
+                    except Exception as e_srt:
+                        logger.warning(f"Failed to write repaired SRT {sp}: {e_srt}")
+
+                if task_id in tasks:
+                    tasks[task_id].subtitles = [SubtitleSegment(**seg) for seg in subs_raw]
+
+        if repaired_count > 0:
+            logger.info(f"Repaired {repaired_count} '...' subtitle segments for task {task_id} ({db_task.get('filename')})")
+        return repaired_count
+    except Exception as e:
+        logger.warning(f"Error repairing ellipsis subtitles for task {task_id}: {e}")
+        return 0
+
+
+def repair_all_completed_ellipsis_tasks(max_tasks: Optional[int] = None) -> Dict[str, Any]:
+    """Scans completed tasks and repairs any '...' subtitle segments where Whisper raw_text exists."""
+    if not _ellipsis_repair_lock.acquire(blocking=False):
+        return {"status": "already_running", "repaired_tasks": 0, "repaired_segments": 0}
+    try:
+        completed = db.get_completed_tasks(limit=5000)
+        repaired_tasks = 0
+        repaired_segments = 0
+        for ct in completed:
+            # Yield priority if an active studio video task is currently processing
+            has_active_job = any(t.status in ("PROCESSING", "UPLOADING") for t in tasks.values())
+            if has_active_job and max_tasks is None:
+                time.sleep(0.5)
+            tid = ct.get("task_id")
+            if not tid:
+                continue
+            cnt = repair_ellipsis_for_task(tid)
+            if cnt > 0:
+                repaired_tasks += 1
+                repaired_segments += cnt
+                if max_tasks and repaired_tasks >= max_tasks:
+                    break
+        return {
+            "status": "completed",
+            "repaired_tasks": repaired_tasks,
+            "repaired_segments": repaired_segments,
+        }
+    finally:
+        _ellipsis_repair_lock.release()
+
+
+@router.post("/completed-tasks/repair-ellipsis")
+async def repair_ellipsis_completed_tasks_endpoint(background_tasks: BackgroundTasks, sync: bool = False):
+    """
+    Repairs completed tasks that contain '...' translations despite non-empty Whisper raw_text.
+    Runs in background by default so HTTP requests return immediately.
+    """
+    if sync:
+        return await run_in_threadpool(repair_all_completed_ellipsis_tasks)
+    background_tasks.add_task(repair_all_completed_ellipsis_tasks)
+    return {
+        "status": "started",
+        "message": "기존 완료 작업 중 '...'으로 번역된 자막을 백그라운드에서 정상 번역으로 자동 복구하고 있습니다."
+    }
+
+
 def _restore_task_status_sync(task_id: str) -> Optional[TaskStatus]:
     """Synchronously restores a TaskStatus from DB (transm_tasks / completed_tasks) or disk state."""
     try:
+        # Automatically repair any '...' segments where Whisper raw_text exists
+        try:
+            repair_ellipsis_for_task(task_id)
+        except Exception:
+            pass
         db_task = db.get_task(task_id)
         if not db_task:
             from sqlalchemy import text

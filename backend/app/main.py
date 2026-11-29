@@ -24,10 +24,12 @@ async def lifespan(app: FastAPI):
         def _bg_sync_disk():
             try:
                 from app.database import deduplicate_completed_tasks, sync_disk_srt_to_completed_tasks
+                from app.api.routes import repair_all_completed_ellipsis_tasks
                 deduplicate_completed_tasks()
                 sync_disk_srt_to_completed_tasks()
+                repair_all_completed_ellipsis_tasks()
             except Exception as sync_err:
-                logging.warning(f"Background disk SRT sync failed: {sync_err}")
+                logging.warning(f"Background disk SRT sync / ellipsis repair failed: {sync_err}")
 
         threading.Thread(target=_bg_sync_disk, daemon=True).start()
 

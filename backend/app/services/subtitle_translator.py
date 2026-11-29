@@ -25,6 +25,10 @@ from app.services.llm_refiner import (
     is_foreign_text as refiner_is_foreign_text,
     _match_proper_noun_in_text,
     _extract_single_json_text,
+    _direct_plain_korean_translate,
+    _pivot_translate_via_english,
+    _has_any_unicode_letter,
+    is_ellipsis_only,
     apply_dictionary_postprocess as refiner_apply_dictionary_postprocess,
 )
 
@@ -194,10 +198,22 @@ def translate_single_segment_fallback(
         except Exception as e:
             logger.warning(f"Single segment translation fallback failed for #{seg_id} (attempt {attempt + 1}): {e}")
 
-    fb = (fast_translate_short(orig_clean) or transliterate_kana_to_hangul(orig_clean)) if target_lang == "ko" else ""
-    if fb and dict_map:
-        fb = apply_dictionary_postprocess(orig_clean, fb, dict_map)
-    return fb or "..."
+    if target_lang == "ko":
+        fb = fast_translate_short(orig_clean) or transliterate_kana_to_hangul(orig_clean)
+        if fb and (not is_ellipsis_only(fb) or not _has_any_unicode_letter(orig_clean)):
+            if dict_map:
+                fb = apply_dictionary_postprocess(orig_clean, fb, dict_map)
+            return fb
+        plain_ko = _direct_plain_korean_translate(orig_clean, dict_map)
+        if plain_ko and not is_ellipsis_only(plain_ko):
+            return plain_ko
+        pivot = _pivot_translate_via_english(orig_clean)
+        if pivot and not is_ellipsis_only(pivot):
+            if dict_map:
+                pivot = apply_dictionary_postprocess(orig_clean, pivot, dict_map)
+            return pivot
+        return "..." if not _has_any_unicode_letter(orig_clean) else (fb or orig_clean)
+    return "..."
 
 
 def translate_batch(

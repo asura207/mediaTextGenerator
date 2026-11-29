@@ -1038,6 +1038,69 @@ class QAPipelineTestSuite(unittest.TestCase):
             "detail": "동일 파라미터 반복 실패 없이 샘플링 온도·페널티 상향 및 JSON 문법 강제 해제로 재시도 1회 만에 복구 통과",
         })
 
+    def test_16_no_ellipsis_on_valid_whisper_segments(self):
+        """
+        [Case 16] Whisper 추출 자막(raw_text)이 존재할 때 '...' 오번역 방지 및 정상 번역 복구 검증:
+        1) 영문 약어+조사('CIA가', 'DNA는', 'DJ는', 'VIP들을'), 반복 감탄사('Hey! Hey!'), 일반 단문('Maybe.', 'What is that?')이
+           '...'으로 탈락하지 않고 정상 한국어로 번역·통과되는지 검증.
+        2) LLM이 중첩 JSON({'subtitles': [{'id': 1, 'text': '...'}]})으로 응답하거나 JSON 실패 시 평문 번역 폴백으로
+           단 1건도 '...'이 나오지 않는지 검증.
+        3) filter_clean_checkpoint가 기존 체크포인트의 '...' 항목을 자동 제거하여 재번역 대상으로 복구하는지 검증.
+        """
+        from unittest.mock import patch
+        from app.services.llm_refiner import (
+            sanitize_subtitle_text,
+            is_valid_korean_result,
+            fast_translate_short,
+            refine_single_segment_fallback,
+            filter_clean_checkpoint,
+        )
+
+        # 1. 영문 약어+한국어 조사 조합이 RE_MIXED_GIBBERISH에 걸려 '...'으로 삭제되지 않는지 검증
+        acronym_cases = [
+            ("CIA just got a hit on the boy.", "CIA가 막 그 소년을 찾아냈어."),
+            ("The DNA belongs to Judge Cirillo.", "그 DNA는 서릴로 판사의 것이야."),
+            ("You know, Becca, DJing is not a profession.", "있잖아 베카, DJ는 직업이 아니야."),
+            ("If I didn't work with cops at IA...", "내가 IA에서 경찰들과 일하지 않았다면..."),
+        ]
+        for raw_en, ko_trans in acronym_cases:
+            san = sanitize_subtitle_text(raw_en, ko_trans)
+            self.assertEqual(san, ko_trans)
+            self.assertTrue(is_valid_korean_result(raw_en, san))
+
+        # 2. 반복 감탄사 및 단문 즉시 번역 검증
+        self.assertEqual(fast_translate_short("Hey! Hey!"), "이봐! 이봐!")
+        self.assertEqual(fast_translate_short("Hello? Hello?"), "여보세요? 여보세요?")
+        self.assertEqual(fast_translate_short("Maybe."), "아마도")
+        self.assertEqual(fast_translate_short("What is that?"), "저게 뭐야?")
+        self.assertEqual(fast_translate_short("You guys okay?"), "너희들 괜찮아?")
+
+        # 3. 단건 폴백에서 중첩 JSON({'subtitles': [...]}) 응답 및 평문 번역 폴백 검증
+        with patch(
+            "app.services.llm_refiner.chat_completion",
+            return_value='{"subtitles": [{"id": 1323, "text": "그 자식 오라고 해."}]}',
+        ):
+            res_nested = refine_single_segment_fallback(None, 1323, "Let the bastard come.", {}, "영어")
+        self.assertEqual(res_nested, "그 자식 오라고 해.")
+
+        # 4. 체크포인트 내 '...' 항목 자동 퍼지(재번역 대상 복구) 검증
+        segs_by_id = {
+            1: {"index": 1, "raw_text": "Come on, you want me to cut my hand off or what?"},
+            2: {"index": 2, "raw_text": "정상 번역된 원문"},
+        }
+        dirty_cp = {1: "...", 2: "정상 번역된 자막입니다."}
+        cleaned_cp = filter_clean_checkpoint(dirty_cp, segs_by_id, {})
+        self.assertNotIn(1, cleaned_cp)
+        self.assertEqual(cleaned_cp.get(2), "정상 번역된 자막입니다.")
+
+        self.__class__.REPORT_ROWS.append({
+            "case": "16. Whisper 추출 자막의 '...' 누락 방지 및 정상 번역 복구 검증",
+            "status": "PASS",
+            "input": "약어+조사('CIA가', 'DNA는'), 반복어('Hey! Hey!'), 중첩JSON 응답, 체크포인트 '...'",
+            "output": f"CIA/DNA 통과, 'Hey! Hey!'->'{fast_translate_short('Hey! Hey!')}', #1323->'{res_nested}', '...' 체크포인트 퍼지 완료",
+            "detail": "원문 존재 시 '...' 탈락 원천 차단 및 기존 '...' 체크포인트/자막 자동 재번역 복구 통과",
+        })
+
 
 def run_and_print_report() -> int:
     suite = unittest.TestLoader().loadTestsFromTestCase(QAPipelineTestSuite)

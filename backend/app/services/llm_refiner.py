@@ -58,7 +58,7 @@ RE_LATIN_CHAR = re.compile(r'[a-zA-Z\u00c0-\u024f]')
 RE_LATIN_WORD = re.compile(r'[a-zA-Z\u00c0-\u024f]{2,}')
 RE_URL = re.compile(r'^(?:https?://\S+|www\.\S+|[\w\-\.]+\.(?:com|net|org|cc|tv|me|xyz|cn|jp|kr|io|co)\S*)$', re.I)
 RE_CJK_PUNCT = re.compile(r'[。，：；“”‘’「」『』【】《》〈〉（）？！]')
-RE_MIXED_GIBBERISH = re.compile(r'[\uac00-\ud7af][a-zA-Z]{2,}|[a-zA-Z]{2,}[\uac00-\ud7af]')
+RE_MIXED_GIBBERISH = re.compile(r'[\uac00-\ud7af][a-z]{2,}|(?<![A-Z])[a-z]{3,}[\uac00-\ud7af]')
 
 SHORT_EN_DICT = {
     "oh": "오",
@@ -66,9 +66,10 @@ SHORT_EN_DICT = {
     "uh": "어...",
     "um": "음...",
     "hmm": "음...",
-    "hey": "저기",
+    "hey": "이봐",
+    "hey, um": "저기, 음...",
     "hi": "안녕",
-    "hello": "안녕하세요",
+    "hello": "여보세요",
     "yeah": "응",
     "yep": "응",
     "yes": "네",
@@ -77,6 +78,9 @@ SHORT_EN_DICT = {
     "ok": "알겠어",
     "okay": "알겠어",
     "what": "뭐?",
+    "what is that": "저게 뭐야?",
+    "what's that": "저게 뭐야?",
+    "what's the catch": "조건이 뭐야?",
     "huh": "어?",
     "wait": "잠깐",
     "stop": "멈춰",
@@ -99,6 +103,27 @@ SHORT_EN_DICT = {
     "good": "좋아",
     "fine": "괜찮아",
     "help": "도와줘",
+    "maybe": "아마도",
+    "maybe later": "나중에",
+    "run": "도망쳐!",
+    "enough": "그만!",
+    "shut up": "입 닥쳐",
+    "get down": "엎드려!",
+    "get me": "날 잡아!",
+    "kill me": "차라리 날 죽여",
+    "how much": "얼마야?",
+    "how are you": "어떻게 지내?",
+    "you guys okay": "너희들 괜찮아?",
+    "are you guys okay": "너희들 괜찮아?",
+    "are you okay": "괜찮아?",
+    "do you understand": "이해했어?",
+    "sweetheart": "자기야",
+    "ha-ha": "하하!",
+    "haha": "하하!",
+    "for vips": "VIP 전용이야",
+    "the": "그...",
+    "a": "어...",
+    "an": "어...",
 }
 
 SHORT_CJK_DICT = {
@@ -368,21 +393,29 @@ def transliterate_kana_to_hangul(text: str) -> Optional[str]:
     return res if RE_KOREAN.search(res) else None
 
 AI_META_PATTERNS = re.compile(
-    r'(번역\s*결과|번역할\s*수|번역해\s*드릴|번역해\s*드리|번역\s*작업을|번역이\s*필요|번역을\s*어떻게|번역하겠|번역하면|번역하자면|번역\s*불가능|'
-    r'변환해\s*드릴|변환\s*가능한|바꾸면|바꿔볼까요|바꾼\s*거예요|바꿔\s*말할|표현하면|표현할\s*수|표현입니다|표현이에요|표현은|표현으로는|표현하자면|표현하려는|'
+    r'(번역\s*결과|번역할\s*수\s*없|번역해\s*드릴|번역해\s*드리|번역\s*작업을|번역이\s*필요|번역을\s*어떻게|번역하겠|번역하면|번역하자면|번역\s*불가능|'
+    r'변환해\s*드릴|변환\s*가능한|바꿔볼까요|바꾼\s*거예요|바꿔\s*말할|표현하면|표현할\s*수|표현입니다|표현이에요|표현은|표현으로는|표현하자면|표현하려는|'
     r'자연스러운\s*표현|일상적인\s*표현|한국어\s*표현|해석하면|정도가\s*될\s*것|정도가\s*자연스러|요구하신다면|원문의|말할\s*수\s*있습니다|'
-    r'의미입니다|의미인\s*것|의미는|알려주시면|알려주실|알려주세요|말씀해\s*주|입력해\s*주|입력하신|입력하셨|'
-    r'제공하도록|제공해\s*주|요청해\s*주|요청하신|내용이\s*안\s*나와|내용이\s*없|내용을\s*추론|내용이\s*더\s*필요|'
+    r'의미인\s*것|입력해\s*주세|입력하신|입력하셨|'
+    r'제공하도록|요청해\s*주|내용이\s*안\s*나와|내용을\s*추론|내용이\s*더\s*필요|'
     r'정보가\s*필요|문맥이\s*필요|구체적인\s*문장|구체적인\s*내용|구체적으로\s*물어|주어진\s*텍스트|원본의\s*전체|자막\s*본문|'
-    r'어떤\s*부분을|어떤\s*내용을|어떻게\s*진행|도움을\s*드릴|수정해\s*드릴|수정하겠|다시\s*작성|'
+    r'수정해\s*드릴|수정하겠|'
     r'구어체|문어체|순수한?\s*한글|한국어\s*문장|한국어\s*버전|다른\s*버전|일본어\s*문자|중국어\s*문자|단일\s*중국어|'
     r'예를\s*들어|다음과\s*같이|정리하면|원문을\s*읽다|추론하기\s*어렵|대응되는\s*단어가\s*없|예쁜\s*주제로|'
     r'의미\s*있는\s*내용을\s*포함|어떤\s*말을\s*하려는|문장이\s*너무\s*짧|텍스트가\s*너무\s*짧)'
 )
 
 
+def is_ellipsis_only(text: str) -> bool:
+    """Returns True if text is empty or consists only of dots/ellipsis/tildes/dashes."""
+    s = str(text or "").strip()
+    if not s:
+        return True
+    return bool(re.fullmatch(r"[\.\…\s~〜ー\-]+", s))
+
+
 def fast_translate_short(raw_text: str) -> str:
-    """Directly converts common 1-3 char CJK/English tokens, Kana stutters, or URLs without LLM hallucination."""
+    """Directly converts common 1-3 char CJK/English tokens, repeated interjections, Kana stutters, or URLs."""
     raw_s = (raw_text or "").strip()
     if not raw_s:
         return ""
@@ -390,16 +423,25 @@ def fast_translate_short(raw_text: str) -> str:
         return "~" if raw_s in ("ー", "〜", "~", "-") else "..."
     if raw_s in SHORT_CJK_DICT:
         return SHORT_CJK_DICT[raw_s]
-    raw_no_punct = raw_s.strip(" .?!~…。，！？、")
+    raw_no_punct = raw_s.strip(" .?!~…。，！？、\"'")
     if raw_no_punct in SHORT_CJK_DICT:
         suffix = "?" if ("?" in raw_s or "？" in raw_s) else ("!" if ("!" in raw_s or "！" in raw_s) else "")
         base = SHORT_CJK_DICT[raw_no_punct].rstrip(".?!")
         return (base + suffix) if base else "..."
-    en_key = raw_no_punct.lower()
+    en_key = re.sub(r"\s+", " ", raw_no_punct.lower()).strip()
     if en_key in SHORT_EN_DICT:
-        suffix = "?" if "?" in raw_s else ("!" if "!" in raw_s else ("..." if raw_s.endswith("...") else ""))
+        suffix = "?" if "?" in raw_s else ("!" if "!" in raw_s else ("..." if raw_s.endswith("...") else "."))
         base = SHORT_EN_DICT[en_key].rstrip(".?!")
-        return (base + suffix) if base else "..."
+        if SHORT_EN_DICT[en_key].endswith(("?", "!", "...")):
+            return SHORT_EN_DICT[en_key]
+        return (base + suffix) if (base and suffix in ("?", "!", "...")) else (base or "...")
+    # Handle repeated short English words like "Hey! Hey!", "Hello? Hello?", "please please please"
+    tokens = [t.strip(" .?!~…,;\"'").lower() for t in re.split(r"[\s,?!.!]+", raw_s) if t.strip(" .?!~…,;\"'")]
+    if 2 <= len(tokens) <= 4 and len(set(tokens)) == 1 and tokens[0] in SHORT_EN_DICT:
+        unit = SHORT_EN_DICT[tokens[0]].rstrip(".?!")
+        sep = "! " if "!" in raw_s else ("? " if "?" in raw_s else ", ")
+        end_p = "!" if "!" in raw_s else ("?" if "?" in raw_s else "")
+        return sep.join([unit] * len(tokens)) + end_p
     if re.match(r'^[\w\-\.]+\.(?:com|net|org|cc|tv|me|xyz|cn|jp|kr)\b', raw_s, re.I):
         return raw_s
     if 1 <= len(raw_no_punct) <= 2 and all(ch in KANA_TO_HANGUL for ch in raw_no_punct):
@@ -474,7 +516,8 @@ def is_clean_korean_line(line: str, raw_text: str = "") -> bool:
     if not RE_KOREAN.search(s):
         return False
     ko_chars = len(RE_KOREAN.findall(s))
-    latin_chars = len(re.findall(r'[a-zA-Z]', s))
+    s_no_acronyms = re.sub(r'\b[A-Z0-9]{2,5}(?=[\s\.,?!:;\"\'\)\]\-]|$|[가-힣])', ' ', s)
+    latin_chars = len(re.findall(r'[a-zA-Z]', s_no_acronyms))
     if (ko_chars + latin_chars) > 0 and (ko_chars / (ko_chars + latin_chars)) < 0.6:
         return False
     return True
@@ -793,9 +836,11 @@ def is_valid_korean_result(original: str, result: str, dict_map: Optional[Dict[s
         return True
 
     res_check = _strip_allowed_dict_latin(res_str, dict_map)
+    # Strip short uppercase acronyms (e.g., CIA, DNA, FBI, VIP, DJ, IA, TX, TV, PC, AI, GFOR)
+    res_check_no_acronyms = re.sub(r'\b[A-Z0-9]{2,5}(?=[\s\.,?!:;\"\'\)\]\-]|$|[가-힣])', ' ', res_check)
     ko_chars = len(RE_KOREAN.findall(res_str))
-    latin_chars = len(RE_LATIN_CHAR.findall(res_check))
-    latin_words = RE_LATIN_WORD.findall(res_check)
+    latin_chars = len(RE_LATIN_CHAR.findall(res_check_no_acronyms))
+    latin_words = RE_LATIN_WORD.findall(res_check_no_acronyms)
 
     # If the entire line consists of dictionary-approved proper nouns + punctuation, accept it
     if dict_map and res_check != res_str and latin_chars == 0 and ko_chars == 0 and not RE_ACCENTED_LATIN.search(res_check):
@@ -807,12 +852,9 @@ def is_valid_korean_result(original: str, result: str, dict_map: Optional[Dict[s
 
     # Reject untranslated or half-translated Latin/European clauses mixed into output
     if latin_words:
-        # Allow a single short uppercase acronym (e.g., "TV", "OK", "AI", "PC") inside Korean text
-        if len(latin_words) == 1 and re.fullmatch(r'[A-Z]{2,3}', latin_words[0]):
-            return True
         if len(latin_words) >= 2 and latin_chars >= ko_chars:
             return False
-        if latin_chars > max(3, int(ko_chars * 1.2)):
+        if latin_chars > max(4, int(ko_chars * 1.2)):
             return False
 
     return True
@@ -912,20 +954,93 @@ def extract_subtitles_via_regex(raw_text: str) -> Dict[int, str]:
     return results
 
 def _extract_single_json_text(content: str) -> str:
-    """Extracts the subtitle string from a single-segment LLM response (JSON or plain text)."""
+    """Extracts the subtitle string from a single-segment LLM response (JSON object, nested subtitles array, or plain text)."""
+    if not content:
+        return ""
+    cleaned = clean_json_response(content)
     try:
-        parsed = json.loads(clean_json_response(content))
+        parsed = json.loads(cleaned)
         if isinstance(parsed, dict):
-            return str(
+            direct = (
                 parsed.get("text")
                 or parsed.get("korean")
                 or parsed.get("translation")
                 or parsed.get("refined_text")
-                or ""
-            ).strip()
+            )
+            if direct and str(direct).strip():
+                return str(direct).strip()
+        extracted_map = extract_translations_from_parsed(parsed)
+        if extracted_map:
+            first_val = next(iter(extracted_map.values()), "")
+            if first_val and str(first_val).strip():
+                return str(first_val).strip()
     except Exception:
         pass
-    return str(content or "").strip()
+
+    regex_map = extract_subtitles_via_regex(content)
+    if regex_map:
+        first_val = next(iter(regex_map.values()), "")
+        if first_val and str(first_val).strip():
+            return str(first_val).strip()
+
+    m_text = re.search(r'"(?:text|korean|translation|refined_text)"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"', content)
+    if m_text and m_text.group(1).strip():
+        return m_text.group(1).replace('\\"', '"').replace('\\n', ' ').strip()
+
+    raw_plain = re.sub(r'^```(?:json)?|```$', '', str(content).strip()).strip()
+    return raw_plain.strip(' "\'“”‘’')
+
+
+def _direct_plain_korean_translate(raw_text: str, dict_map: Optional[Dict[str, str]] = None) -> Optional[str]:
+    """
+    Plain-text (non-JSON) single-line Korean translation fallback.
+    Avoids JSON schema formatting failures and translates short/idiomatic/proper-noun lines reliably.
+    """
+    raw_clean = str(raw_text or "").strip()
+    if not raw_clean:
+        return None
+    dict_map = dict_map or {}
+    dict_section = build_refiner_dict_section([{"text": raw_clean}], dict_map)
+    try:
+        resp = chat_completion(
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "당신은 영화·애니메이션 자막 전문 한국어 번역가입니다. "
+                        "입력된 대사를 부연 설명, 따옴표, JSON 기호 없이 오직 자연스러운 한국어(한글) 구어체 자막 한 줄로만 번역해 출력하세요. "
+                        "인명이나 고유명사(예: Becca->베카, Cirillo->서릴로, Harvey Dent->하비 덴트, Beyonce->비욘세, Ronald McDonald->로널드 맥도날드)는 "
+                        "영문 알파벳으로 남기지 말고 반드시 한글 발음으로 음차 표기하세요."
+                        f"{dict_section}"
+                    ),
+                },
+                {"role": "user", "content": "Come on, you want me to cut my hand off or what?"},
+                {"role": "assistant", "content": "이봐, 내 손을 자르라는 거야 뭐야?"},
+                {"role": "user", "content": "You know, Becca, DJing is not a profession."},
+                {"role": "assistant", "content": "있잖아 베카, 디제잉은 직업이 아니야."},
+                {"role": "user", "content": "Maybe."},
+                {"role": "assistant", "content": "아마도."},
+                {"role": "user", "content": raw_clean},
+            ],
+            temperature=0.2,
+            format_json=False,
+            max_tokens=160,
+            timeout=30.0,
+            max_retries=2,
+        )
+        cand = _extract_single_json_text(resp) if ("{" in str(resp) and "}" in str(resp)) else str(resp or "").strip()
+        cand = normalize_cjk_punctuation(cand).splitlines()[0].strip(' "\'“”‘’')
+        if dict_map and cand:
+            cand = apply_dictionary_postprocess(raw_clean, cand, dict_map)
+        if cand and not is_ellipsis_only(cand):
+            sanitized = sanitize_subtitle_text(raw_clean, cand)
+            if sanitized and not is_ellipsis_only(sanitized) and is_valid_korean_result(raw_clean, sanitized, dict_map):
+                return sanitized
+            if RE_KOREAN.search(cand) and not _has_non_korean_unicode_script(cand):
+                return cand
+    except Exception as e:
+        logger.debug(f"Direct plain Korean translation failed: {e}")
+    return None
 
 
 def _pivot_translate_via_english(raw_text: str) -> Optional[str]:
@@ -1067,19 +1182,30 @@ def refine_single_segment_fallback(
 
     # Try fast dictionary / Kana transliteration first
     fb = fast_translate_short(raw_clean) or transliterate_kana_to_hangul(raw_clean)
-    if fb:
+    if fb and (not is_ellipsis_only(fb) or not _has_any_unicode_letter(raw_clean)):
         if dict_map:
             fb = apply_dictionary_postprocess(raw_clean, fb, dict_map)
         return fb
 
+    # Next: Direct plain-text Korean translation (no JSON schema friction, transliterates proper nouns)
+    plain_ko = _direct_plain_korean_translate(raw_clean, dict_map)
+    if plain_ko and not is_ellipsis_only(plain_ko):
+        return plain_ko
+
     # Last resort: two-step pivot translation (foreign -> English -> Korean)
     pivot = _pivot_translate_via_english(raw_clean)
-    if pivot:
+    if pivot and not is_ellipsis_only(pivot):
         if dict_map:
             pivot = apply_dictionary_postprocess(raw_clean, pivot, dict_map)
         return pivot
 
-    return "..."
+    # If prior LLM output had Korean characters, salvage its Korean text rather than returning '...'
+    if last_bad and RE_KOREAN.search(last_bad):
+        salvaged = normalize_cjk_punctuation(_strip_non_korean_unicode_letters(last_bad)).strip()
+        if salvaged and RE_KOREAN.search(salvaged) and not is_ellipsis_only(salvaged):
+            return salvaged
+
+    return "..." if not _has_any_unicode_letter(raw_clean) else (fb or raw_clean)
 
 def refine_subtitles_batch(
     client: Optional[ollama.Client],
@@ -1165,15 +1291,18 @@ def filter_clean_checkpoint(
     segments_by_id: Dict[int, Dict[str, Any]],
     dict_map: Optional[Dict[str, str]] = None
 ) -> Dict[int, str]:
-    """Sanitizes and removes any cached items that are untranslated foreign text or AI meta-responses."""
+    """Sanitizes and removes any cached items that are untranslated foreign text, '...' placeholders, or AI meta-responses."""
     clean: Dict[int, str] = {}
     for sid, val in checkpoint.items():
         orig_seg = segments_by_id.get(sid)
         orig_raw = orig_seg.get("raw_text", "") if orig_seg else ""
+        if _has_any_unicode_letter(orig_raw) and is_ellipsis_only(val):
+            logger.info(f"Purging ellipsis placeholder cached item #{sid} (raw='{orig_raw}')")
+            continue
         sanitized = sanitize_subtitle_text(orig_raw, val)
         if dict_map and sanitized:
             sanitized = apply_dictionary_postprocess(orig_raw, sanitized, dict_map)
-        if is_valid_korean_result(orig_raw, sanitized, dict_map):
+        if not (_has_any_unicode_letter(orig_raw) and is_ellipsis_only(sanitized)) and is_valid_korean_result(orig_raw, sanitized, dict_map):
             clean[sid] = sanitized
         else:
             logger.info(f"Purging invalid/untranslated cached item #{sid}: '{val}'")
@@ -1274,9 +1403,9 @@ def refine_subtitles_with_llm(
         batch = segments[i:i + batch_size]
         current_batch_num = (i // batch_size) + 1
 
-        # Check if all segments in this batch are already refined in valid checkpoint
-        all_cached = all(seg["index"] in checkpoint_map for seg in batch)
-        if all_cached:
+        # Check if all or some segments in this batch are already refined in valid checkpoint
+        uncached_batch = [seg for seg in batch if seg["index"] not in checkpoint_map]
+        if not uncached_batch:
             for seg in batch:
                 seg["refined_text"] = checkpoint_map[seg["index"]]
             if progress_callback:
@@ -1284,20 +1413,34 @@ def refine_subtitles_with_llm(
             continue
 
         try:
-            refined_map = refine_subtitles_batch(client, batch, dict_map, source_lang_hint)
             for seg in batch:
+                if seg["index"] in checkpoint_map:
+                    seg["refined_text"] = checkpoint_map[seg["index"]]
+
+            if len(uncached_batch) == 1:
+                only_seg = uncached_batch[0]
+                only_id = only_seg["index"]
+                only_raw = only_seg.get("raw_text", "")
+                fb = refine_single_segment_fallback(client, only_id, only_raw, dict_map, source_lang_hint)
+                refined_map = {only_id: fb}
+            else:
+                refined_map = refine_subtitles_batch(client, uncached_batch, dict_map, source_lang_hint)
+
+            for seg in uncached_batch:
                 seg_id = seg["index"]
-                if seg_id in refined_map and refined_map[seg_id]:
+                raw_txt = seg.get("raw_text", "")
+                if seg_id in refined_map and refined_map[seg_id] and not (_has_any_unicode_letter(raw_txt) and is_ellipsis_only(refined_map[seg_id])):
                     val = refined_map[seg_id]
                     seg["refined_text"] = val
-                    checkpoint_map[seg_id] = val
-                elif seg_id in checkpoint_map:
+                    if is_valid_korean_result(raw_txt, val, dict_map):
+                        checkpoint_map[seg_id] = val
+                elif seg_id in checkpoint_map and not (_has_any_unicode_letter(raw_txt) and is_ellipsis_only(checkpoint_map[seg_id])):
                     seg["refined_text"] = checkpoint_map[seg_id]
                 else:
                     # Single line fallback
-                    fb = refine_single_segment_fallback(client, seg_id, seg["raw_text"], dict_map, source_lang_hint)
+                    fb = refine_single_segment_fallback(client, seg_id, raw_txt, dict_map, source_lang_hint)
                     seg["refined_text"] = fb
-                    if is_valid_korean_result(seg["raw_text"], fb, dict_map):
+                    if not (_has_any_unicode_letter(raw_txt) and is_ellipsis_only(fb)) and is_valid_korean_result(raw_txt, fb, dict_map):
                         checkpoint_map[seg_id] = fb
 
             logger.info(f"Refined batch {current_batch_num}/{total_batches}")
@@ -1341,11 +1484,11 @@ def refine_subtitles_with_llm(
         if dict_map and ref:
             ref = apply_dictionary_postprocess(raw, ref, dict_map)
             seg["refined_text"] = ref
-        if not is_valid_korean_result(raw, ref, dict_map):
+        if (_has_any_unicode_letter(raw) and is_ellipsis_only(ref)) or not is_valid_korean_result(raw, ref, dict_map):
             untranslated_count += 1
             fixed = refine_single_segment_fallback(client, seg["index"], raw, dict_map, source_lang_hint)
             seg["refined_text"] = fixed
-            if is_valid_korean_result(raw, fixed, dict_map):
+            if not (_has_any_unicode_letter(raw) and is_ellipsis_only(fixed)) and is_valid_korean_result(raw, fixed, dict_map):
                 checkpoint_map[seg["index"]] = fixed
 
     if untranslated_count > 0:
