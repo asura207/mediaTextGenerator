@@ -58,7 +58,7 @@ RE_LATIN_CHAR = re.compile(r'[a-zA-Z\u00c0-\u024f]')
 RE_LATIN_WORD = re.compile(r'[a-zA-Z\u00c0-\u024f]{2,}')
 RE_URL = re.compile(r'^(?:https?://\S+|www\.\S+|[\w\-\.]+\.(?:com|net|org|cc|tv|me|xyz|cn|jp|kr|io|co)\S*)$', re.I)
 RE_CJK_PUNCT = re.compile(r'[。，：；“”‘’「」『』【】《》〈〉（）？！]')
-RE_MIXED_GIBBERISH = re.compile(r'[\uac00-\ud7af][a-z]{2,}|(?<![A-Z])[a-z]{3,}[\uac00-\ud7af]')
+RE_MIXED_GIBBERISH = re.compile(r'[\uac00-\ud7af][a-zA-Z]{2,}|[a-z][\uac00-\ud7af]')
 
 SHORT_EN_DICT = {
     "oh": "오",
@@ -551,9 +551,9 @@ def _sanitize_single_subtitle_line(raw_s: str, text: str) -> str:
         return fast_hit
 
     # 2. Strip parenthetical AI notes & common prefixes ("번역 결과:")
+    # Do NOT strip non-Korean CJK/foreign letters here so that Chinese/Japanese leaks are caught by is_valid_korean_result and retried properly
     s_clean = re.sub(r'\((?:번역|요청|자연스럽|순수|구어체|결과|원문|의미)[^)]*\)', ' ', s_core)
     s_clean = re.sub(r'^(?:번역\s*결과|번역|교정\s*결과|수정\s*결과|결과)\s*[:：]\s*', '', s_clean.strip())
-    s_clean = _strip_non_korean_unicode_letters(s_clean)
 
     # 3. Extract quoted Korean candidates (e.g. “혼자 하는 일도”)
     quoted_candidates = re.findall(r'[“"「『\']([^”"」』\'\n]{1,50})[”"」』\']', s_clean)
@@ -848,6 +848,10 @@ def is_valid_korean_result(original: str, result: str, dict_map: Optional[Dict[s
 
     # Must contain Korean Hangul when the original contained any linguistic letters
     if ko_chars == 0:
+        return False
+
+    # Reject severely mutilated 1-2 syllable fragments when the original was a full sentence (>= 15 chars)
+    if len(orig_str) >= 15 and ko_chars <= 2:
         return False
 
     # Reject untranslated or half-translated Latin/European clauses mixed into output
