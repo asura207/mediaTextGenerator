@@ -155,10 +155,12 @@ def chat_completion(
     # 1. Ollama
     if p == "ollama":
         target_model = model or settings.get("ollama_model") or DEFAULT_MODELS["ollama"]
+        base_temp = float(temperature)
         options: Dict[str, Any] = {
-            "temperature": temperature,
+            "temperature": base_temp,
             "top_p": 0.9,
-            "repeat_penalty": 1.15,
+            "repeat_penalty": 1.18,
+            "repeat_last_n": 128,
             "num_predict": max_tokens,
             "num_ctx": 4096,
         }
@@ -187,6 +189,27 @@ def chat_completion(
                 if "not found" in err_str and "model" in err_str:
                     raise RuntimeError(f"Ollama 모델 '{target_model}'이(가) 설치되어 있지 않습니다: {e}") from e
                 if attempt < max_retries - 1:
+                    is_repeat_abort = any(
+                        k in err_str for k in ("token repeat limit", "repeat limit", "prediction aborted")
+                    )
+                    if is_repeat_abort:
+                        # Break deterministic token repetition loop by raising temperature/repeat_penalty,
+                        # rotating seed, and relaxing strict GBNF format="json" grammar constraint
+                        new_temp = round(min(0.85, max(base_temp, 0.2) + 0.25 * (attempt + 1)), 2)
+                        new_penalty = round(min(1.45, 1.18 + 0.10 * (attempt + 1)), 2)
+                        options["temperature"] = new_temp
+                        options["repeat_penalty"] = new_penalty
+                        options["repeat_last_n"] = 256
+                        options["top_k"] = 40
+                        options["seed"] = (int(time.time() * 1000) % 100000) + attempt + 1
+                        kwargs.pop("format", None)
+                        logger.warning(
+                            f"[Ollama] 토큰 반복 루프 감지 ({e}). "
+                            f"temperature={new_temp}, repeat_penalty={new_penalty}, format=해제 적용 후 즉시 재시도 ({attempt + 1}/{max_retries})..."
+                        )
+                        time.sleep(0.2)
+                        continue
+
                     wait_sec = 1.5 * (2 ** attempt)
                     logger.warning(f"[Ollama] 호출 일시 오류 ({e}). {wait_sec:.1f}초 후 재시도 ({attempt + 1}/{max_retries})...")
                     time.sleep(wait_sec)

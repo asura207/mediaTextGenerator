@@ -985,6 +985,59 @@ class QAPipelineTestSuite(unittest.TestCase):
             "detail": "개별 및 전체 오류건 WAITING 초기화(task_id/error 해제) 및 실패 태스크 정리 통과",
         })
 
+    def test_15_ollama_token_repeat_limit_adaptive_retry(self):
+        """
+        [Case 15] Ollama 'prediction aborted, token repeat limit reached' 발생 시 적응형 재시도 검증:
+        1차 호출에서 token repeat limit(500) 예외가 발생했을 때, 2차 재시도에서 temperature와
+        repeat_penalty, repeat_last_n을 상향하고 format='json' 제약을 해제하여 루프를 즉시 탈출하는지 검증.
+        """
+        from unittest.mock import patch
+        import copy
+        from app.services.llm_provider import chat_completion
+
+        call_snapshots = []
+
+        class FakeOllamaClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def chat(self, **kwargs):
+                call_snapshots.append(copy.deepcopy(kwargs))
+                if len(call_snapshots) == 1:
+                    raise RuntimeError("prediction aborted, token repeat limit reached (status code: 500)")
+                return {"message": {"content": '{"subtitles": [{"id": 1, "text": "반복 루프 탈출 성공"}]}'}}
+
+        with patch("app.services.llm_provider.ollama.Client", FakeOllamaClient), \
+             patch("app.services.llm_provider.get_runtime_settings", return_value={"llm_provider": "ollama", "ollama_model": "qwen2.5:14b"}):
+            reply = chat_completion(
+                messages=[{"role": "user", "content": "test"}],
+                temperature=0.2,
+                format_json=True,
+                max_retries=3,
+            )
+
+        self.assertEqual(len(call_snapshots), 2)
+        first_call, second_call = call_snapshots[0], call_snapshots[1]
+        self.assertEqual(first_call.get("format"), "json")
+        self.assertAlmostEqual(first_call["options"]["temperature"], 0.2)
+        self.assertEqual(first_call["options"]["repeat_last_n"], 128)
+
+        # 2차 재시도에서는 format='json'이 해제되고 temperature/repeat_penalty/repeat_last_n이 상향되어야 함
+        self.assertNotIn("format", second_call)
+        self.assertGreater(second_call["options"]["temperature"], 0.2)
+        self.assertGreater(second_call["options"]["repeat_penalty"], first_call["options"]["repeat_penalty"])
+        self.assertEqual(second_call["options"]["repeat_last_n"], 256)
+        self.assertIn("seed", second_call["options"])
+        self.assertIn("반복 루프 탈출 성공", reply)
+
+        self.__class__.REPORT_ROWS.append({
+            "case": "15. Ollama 토큰 반복 한도(token repeat limit) 적응형 재시도 검증",
+            "status": "PASS",
+            "input": "1차: temp=0.2, format='json' -> 'prediction aborted, token repeat limit reached (500)'",
+            "output": f"2차 재시도: temp={second_call['options']['temperature']}, penalty={second_call['options']['repeat_penalty']}, format={second_call.get('format')} -> 즉시 성공",
+            "detail": "동일 파라미터 반복 실패 없이 샘플링 온도·페널티 상향 및 JSON 문법 강제 해제로 재시도 1회 만에 복구 통과",
+        })
+
 
 def run_and_print_report() -> int:
     suite = unittest.TestLoader().loadTestsFromTestCase(QAPipelineTestSuite)
