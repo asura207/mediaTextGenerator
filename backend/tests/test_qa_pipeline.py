@@ -1101,6 +1101,53 @@ class QAPipelineTestSuite(unittest.TestCase):
             "detail": "원문 존재 시 '...' 탈락 원천 차단 및 기존 '...' 체크포인트/자막 자동 재번역 복구 통과",
         })
 
+    def test_17_korean_stt_intro_foreign_noise_filter_and_natural_jp_colloquial(self):
+        """
+        [Case 17] 한국어 영상 초반 일본어 STT 환각 제거 및 일본어 자연스러운 구어체 번역 검증:
+        1) 한국어 자막 초반에 섞인 일본어 노이즈 세그먼트(#1~#3)가 자동 제거되고 정상 한국어 자막만 남는지 검증.
+        2) 'もしもーし。'가 '모시모시'로 음차되지 않고 '여보세요?'로 번역되며, '気に入らねえんだよ'가 '마음에 안 든다고'로 번역되는지 검증.
+        """
+        from unittest.mock import patch
+        from app.services.llm_refiner import (
+            refine_subtitles_with_llm,
+            fast_translate_short,
+            transliterate_kana_to_hangul,
+        )
+
+        # 1. 한국어 영상 초반 일본어 STT 노이즈 3건 + 한국어 본편 대사
+        mixed_ko_segments = [
+            {"index": 1, "start": 177.42, "end": 178.0, "raw_text": "やばん、あ provincial なんげ?", "refined_text": "やばん、あ provincial なんげ?"},
+            {"index": 2, "start": 181.76, "end": 182.44, "raw_text": "白とペイクト悪したら", "refined_text": "白とペイクト悪したら"},
+            {"index": 3, "start": 257.96, "end": 258.3, "raw_text": "したら 煽き、打ち上げてしまった", "refined_text": "したら 煽き、打ち上げてしまった"},
+            {"index": 4, "start": 259.85, "end": 261.05, "raw_text": "응", "refined_text": "응"},
+            {"index": 5, "start": 286.6, "end": 288.06, "raw_text": "여기서도 해야 돼?", "refined_text": "여기서도 해야 돼?"},
+            {"index": 6, "start": 329.69, "end": 331.27, "raw_text": "몇 살인지 알아야지", "refined_text": "몇 살인지 알아야지"},
+            {"index": 7, "start": 333.81, "end": 334.77, "raw_text": "몇 살이야?", "refined_text": "몇 살이야?"},
+            {"index": 8, "start": 335.45, "end": 336.45, "raw_text": "스물네 살", "refined_text": "스물네 살"},
+        ]
+        with patch("app.services.llm_refiner.get_all_dictionary_map", return_value={}):
+            cleaned_ko = refine_subtitles_with_llm(mixed_ko_segments)
+
+        self.assertEqual(len(cleaned_ko), 5)
+        self.assertEqual([s["refined_text"] for s in cleaned_ko], [
+            "응", "여기서도 해야 돼?", "몇 살인지 알아야지", "몇 살이야?", "스물네 살"
+        ])
+        self.assertEqual([s["index"] for s in cleaned_ko], [1, 2, 3, 4, 5])
+
+        # 2. 일본어 구어체 표현 및 장음('もしもーし。') 자연 번역 vs 일반 히라가나 음차 차단 검증
+        self.assertEqual(fast_translate_short("もしもーし。"), "여보세요~")
+        self.assertEqual(fast_translate_short("気に入らねえんだよ"), "마음에 안 든다고")
+        self.assertIsNone(transliterate_kana_to_hangul("もしもーし"))
+        self.assertEqual(transliterate_kana_to_hangul("ユメちゃん"), "유메짱")
+
+        self.__class__.REPORT_ROWS.append({
+            "case": "17. 한국어 영상 초반 일본어 노이즈 제거 및 일본어 구어체 번역 검증",
+            "status": "PASS",
+            "input": "초반 일본어 노이즈 3건 + 한국어 5건 / 'もしもーし。', '気に入らねえんだよ'",
+            "output": f"노이즈제거후={len(cleaned_ko)}건(첫대사='{cleaned_ko[0]['refined_text']}'), 'もしもーし。'->'{fast_translate_short('もしもーし。')}'",
+            "detail": "한국어 영상 내 외국어 STT 환각 완벽 제거 및 일본어 구어체 자연 의역('모시모시' 음차 방지) 통과",
+        })
+
 
 def run_and_print_report() -> int:
     suite = unittest.TestLoader().loadTestsFromTestCase(QAPipelineTestSuite)

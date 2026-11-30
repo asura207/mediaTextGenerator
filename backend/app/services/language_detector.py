@@ -139,8 +139,8 @@ def _detect_script_language(text: str) -> Dict[str, Any] | None:
     if total == 0:
         return None
 
-    # Only classify as Korean ('ko') if Hangul is genuinely the majority script (>= 60%)
-    if (hangul / total) >= 0.60 and hiragana_katakana == 0:
+    # Classify as Korean ('ko') if Hangul is genuinely the majority script (>= 60%)
+    if (hangul / total) >= 0.60:
         return {"code": "ko", "name": LANG_NAMES["ko"], "confidence": round(hangul / total, 2)}
     if hiragana_katakana > 0 and ((hiragana_katakana + cjk) / total) >= 0.15:
         return {"code": "ja", "name": LANG_NAMES["ja"], "confidence": round((hiragana_katakana + cjk) / total, 2)}

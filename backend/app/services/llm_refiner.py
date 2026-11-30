@@ -175,6 +175,7 @@ SHORT_CJK_DICT = {
     "舐": "핥아...",
     "素": "그냥...",
     "もしもし": "여보세요?",
+    "もしもーし": "여보세요~",
     "ちょっと": "잠깐만",
     "ねえ": "저기",
     "ねぇ": "저기",
@@ -194,6 +195,14 @@ SHORT_CJK_DICT = {
     "ああ": "아아",
     "ん": "음",
     "ん?": "응?",
+    "大丈夫ですか": "괜찮아요?",
+    "大丈夫ですか?": "괜찮아요?",
+    "大丈夫": "괜찮아",
+    "大丈夫?": "괜찮아?",
+    "お願いがあるんだよ": "부탁이 하나 있어",
+    "気に入らない": "마음에 안 들어",
+    "気に入らねえ": "마음에 안 들어",
+    "気に入らねえんだよ": "마음에 안 든다고",
     "グリグリ": "빙글빙글",
     "なめた?": "얕보는 거야?",
     "やっぱね": "역시 그렇네",
@@ -359,7 +368,7 @@ def normalize_cjk_punctuation(text: str) -> str:
 
 
 def transliterate_kana_to_hangul(text: str) -> Optional[str]:
-    """Transliterates pure-Kana Japanese phrases/names (e.g. 'ユメちゃん') into Hangul as last resort."""
+    """Transliterates short pure-Kana Japanese names/honorifics (e.g. 'ユメちゃん', 'ゆめちゃん') into Hangul."""
     s = normalize_cjk_punctuation(text)
     if not s:
         return None
@@ -367,6 +376,15 @@ def transliterate_kana_to_hangul(text: str) -> Optional[str]:
     if RE_CHINESE.search(s) or RE_LATIN_CHAR.search(s):
         return None
     if not RE_JAPANESE.search(s):
+        return None
+    s_stripped = s.strip(" .?!~…-\"'")
+    # Prevent transliterating general Hiragana words/sentences (like 'もしもーし' -> '모시모시') into nonsense Hangul;
+    # only allow Katakana words or short names with honorifics (ちゃん/くん/さん/さま) up to 7 chars.
+    has_katakana = bool(re.search(r"[\u30a1-\u30fa]", s_stripped))
+    has_name_honorific = bool(re.search(r"(?:ちゃん|くん|さん|さま|チャン|クン|サン)$", s_stripped))
+    if not has_katakana and not has_name_honorific and len(s_stripped) > 2:
+        return None
+    if len(s_stripped) > 8:
         return None
     out: List[str] = []
     i = 0
@@ -427,6 +445,12 @@ def fast_translate_short(raw_text: str) -> str:
     if raw_no_punct in SHORT_CJK_DICT:
         suffix = "?" if ("?" in raw_s or "？" in raw_s) else ("!" if ("!" in raw_s or "！" in raw_s) else "")
         base = SHORT_CJK_DICT[raw_no_punct].rstrip(".?!")
+        return (base + suffix) if base else "..."
+    # Also match elongated Japanese Kana variants (e.g., 'もしもーし。' -> 'もしもし' -> '여보세요?')
+    raw_deelongated = re.sub(r"[ー〜~]+", "", raw_no_punct)
+    if raw_deelongated and raw_deelongated in SHORT_CJK_DICT:
+        suffix = "?" if ("?" in raw_s or "？" in raw_s) else ("!" if ("!" in raw_s or "！" in raw_s) else "")
+        base = SHORT_CJK_DICT[raw_deelongated].rstrip(".?!")
         return (base + suffix) if base else "..."
     en_key = re.sub(r"\s+", " ", raw_no_punct.lower()).strip()
     if en_key in SHORT_EN_DICT:
@@ -704,6 +728,13 @@ def apply_dictionary_postprocess(orig_text: str, trans_text: str, dict_map: Dict
 def detect_batch_source_language(segments: List[Dict[str, Any]]) -> str:
     """Detects dominant source language across all world languages via language_detector."""
     try:
+        if segments:
+            ko_seg_cnt = sum(
+                1 for s in segments
+                if RE_KOREAN.search(str(s.get("raw_text") or s.get("text") or s.get("refined_text") or ""))
+            )
+            if (ko_seg_cnt / len(segments)) >= 0.60:
+                return "한국어"
         info = detect_subtitles_language(segments)
         code = info.get("code", "unknown")
         name = info.get("name", "")
@@ -735,37 +766,42 @@ def build_refiner_dict_section(batch_segments: List[Dict[str, Any]], dict_map: D
     return "\n".join(lines)
 
 
-SYSTEM_PROMPT = """당신은 20년 차 이상의 경력을 가진 베테랑 외국어 전문 시니어 영상 번역가이자 한국어 자막 교정 전문가입니다.
-Whisper 음성인식(STT) 모델이 추출한 자막 세그먼트 목록을 전달받게 됩니다. STT 원문이 영어, 일본어, 중국어, 유럽어 등 어떤 언어이든 상관없이 최종 출력은 반드시 100% 한국어(한글) 자막이어야 합니다.
-원래의 의미, 감정선, 캐릭터의 성격, 그리고 말투를 그대로 살려 실제 방송/영화/애니메이션처럼 자연스럽고 유창한 한국어 구어체로 번역 및 교정해 주세요.
+SYSTEM_PROMPT = """당신은 20년 차 이상의 경력을 가진 베테랑 외국어(특히 일본어·영어·중국어) 전문 시니어 영상 번역가이자 한국어 구어체 자막 작가입니다.
+Whisper 음성인식(STT) 모델이 추출한 자막 세그먼트 목록을 전달받게 됩니다. STT 원문이 일본어, 영어, 중국어 등 어떤 언어이든 최종 출력은 반드시 100% 자연스러운 한국어(한글) 구어체 자막이어야 합니다.
+단순히 단어를 1:1로 바꾼 기계적 직역을 절대 피하고, 한국인이 실제 영화·드라마·일상에서 말하는 것처럼 매끄럽고 생생한 구어체로 번역하세요.
 
-[핵심 번역 및 교정 지침]
-1. **인명 번역 금지(의미 의역 금지) 및 음차/사전 표기**:
-   - 캐릭터 이름이나 인명은 뜻을 임의로 번역하지 말고 한국어 발음(음차) 표기로 자연스럽게 옮기세요(단, 고유명사 사전에 등록된 경우는 반드시 사전 표기를 따름). 예: Harry -> 해리.
-2. **고유명사 사전 최우선 적용**:
-   - 함께 제공되는 [고유명사 사전]에 등록된 원문 단어가 대사에 등장할 경우, 반드시 사전에 지정된 '번역 단어'를 최우선으로 사용해 주세요.
-3. **자연스러운 일상 구어체(대화체) 원칙**:
-   - 사전이나 책을 읽는 듯한 딱딱하고 어색한 문어체(~하는 것이다, ~에 있어서 등)는 절대 사용하지 마세요.
-   - 실제 사람이 일상에서 자연스럽게 대화하듯 유려하고 생생한 구어체(대화체)로 번역 및 의역하세요.
-   - 번역투 3인칭 대명사('그는', '그녀는', '그것은' 등)는 생략하거나 자연스러운 대화체로 바꾸세요.
-4. **모든 외국어 100% 순수 한국어 한글(가-힣) 번역 필수 — 중국어(한자)·일본어 출력 절대 금지**:
-   - 원문이 일본어(한자/가나), 중국어(한자), 영어 등 어떤 언어로 추출되었든 출력에는 중국어(한자/간체자/번체자), 일본어(히라가나/가타카나), 영어 알파벳을 단 한 글자도 남기지 마세요.
-   - 특히 일본어 원문에 한자(예: 変態, 女子, 夢ちゃん, 遥香さん)가 포함되어 있어도 절대 중국어로 번역하거나 한자/가나를 그대로 두지 말고, 반드시 자연스러운 한국어 한글(예: 변태, 여자, 유메, 하루카 씨)로만 작성하세요.
-5. **감탄사, 비명, 신음, 숨소리 100% 보존 원칙 (절대 누락/삭제 금지)**:
-   - 등장인물의 감탄사, 비명, 신음, 헐떡임, 놀람, 당황, 흐느낌 등 비언어적/정서적 발화(예: '앗!', '아아...', '으윽!', '음...', '꺄악!', '하아...' 등)는 절대 생략하거나 삭제하지 말고 1:1로 온전히 살려두세요.
-6. **서식 태그 및 세그먼트 1:1 유지**:
-   - 원문에 포함된 자막 서식 태그(<i>, </i>, <b>, </b> 등)는 그대로 보존하세요.
-   - 전달받은 세그먼트의 번호(id)와 개수를 반드시 정확히 1:1로 유지해야 합니다. 임의로 합치거나 분리하거나 삭제하지 마세요.
+[핵심 번역 및 자연스러운 구어체 지침]
+1. **기계적 직역 금지 & 한국어 일상 구어체(대화체) 의역 필수**:
+   - 일본어·영어의 문장 구조를 그대로 따라가는 어색한 번역투('~하는 것이다', '~에 있어서', '나의 ~', '그것은 ~')를 절대 쓰지 마세요.
+   - 일본어 관용구와 구어 표현은 문맥에 맞는 자연스러운 한국어 표현으로 의역하세요:
+     * "気に入らねえんだよ" -> (X) "안 좋아하는 거야" / (O) "마음에 안 든다고"
+     * "切り札はこちらにある" -> (X) "결전 카드가 여기 있어" / (O) "비장의 카드는 이쪽에 있어"
+     * "大きな借りを作っちゃったわね" -> (X) "큰 빚을 만들고 말았네" / (O) "큰 신세를 지고 말았네"
+     * "頭に血が昇ってるみたいだな" -> (X) "머리가 뜨거워 보이는데" / (O) "머리에 피가 좀 쏠린 모양이군"
+     * "それを有効に使うことだな" -> (X) "그것을 유용하게 사용하는 거지" / (O) "그걸 잘 써먹어야겠지"
+     * "もしもーし" -> (X) "모시모시" / (O) "여보세요~"
+2. **화자 간 말투(반말/존댓말) 일관성 및 대사 흐름 유지**:
+   - 앞뒤 대사 맥락을 파악해 같은 화자가 한 문장마다 반말('괜찮아?')과 존댓말('부탁이 있어요')을 어색하게 오가지 않도록 관계와 상황에 맞는 일관된 어미를 유지하세요.
+   - 일본어 종조사(~ね, ~よ, ~わ, ~ぜ, ~ぞ, ~じゃん, ~かしら, ~っけ)의 뉘앙스를 한국어 종결어미(~네, ~잖아, ~거든, ~라고, ~할까, ~던가)로 자연스럽게 살리세요.
+3. **일본어 한자(漢字)의 중국어식 오독 금지 및 자연스러운 어휘 선택**:
+   - 일본어 인명·지명(예: 春菜->하루나, 遥香->하루카, 夢->유메, 冴羽獠->사에바 료, 牧村->마키무라)을 절대 중국어식 한자음('춘나' 등)으로 읽지 말고 일본어 원음대로 한글 표기하세요(고유명사 사전에 등록된 경우 사전 표기 최우선).
+   - 일본어 일상·신체·성인·속어 어휘(예: おっぱい->가슴, エッチ->야한 짓/섹스, 人妻->유부녀, 小娘->계집애/꼬맹이, なめまわす->온몸을 핥아주다, 押しつけてくる->몸을 밀착해 오다/들이대다, 揉む->주무르다/만지다)를 문맥에 맞는 자연스러운 한국어로 번역하세요.
+4. **모든 외국어 100% 순수 한국어 한글(가-힣) 출력 — 한자·가나·영문 잔류 절대 금지**:
+   - 출력에 중국어 한자(간체/번체), 일본어 히라가나/가타카나, 번역되지 않은 영단어를 단 한 글자도 남기지 마세요.
+5. **감탄사, 비명, 신음, 숨소리 100% 보존 및 세그먼트 번호(id) 1:1 유지**:
+   - 감탄사·신음·호흡('앗!', '아아...', '으윽!', '하아...', '음...')은 생략하지 말고 자연스러운 한국어로 1:1 살려두세요.
+   - 전달받은 세그먼트의 번호(id)와 개수를 정확히 1:1로 유지하세요.
 
 [올바른 한국어 JSON 출력 예시]
 {
   "subtitles": [
-    {"id": 1, "text": "이봐, 이거 말이야? 응, 유메랑 하루카 씨는?"}
+    {"id": 1, "text": "여보세요? 거기 누구 있어요?"},
+    {"id": 2, "text": "이봐, 내 방식대로 처리하게 해 달라고."}
   ]
 }
 
 [출력 형식]
-설명, 인사말, 중국어·일본어 원문 없이 반드시 아래와 같은 순수 한국어 JSON 객체 형식으로만 응답하세요:
+설명이나 인사말 없이 반드시 아래와 같은 순수 한국어 JSON 객체 형식으로만 응답하세요:
 {
   "subtitles": [
     {"id": 1, "text": "자연스러운 구어체 한국어 자막 문장"}
@@ -995,7 +1031,11 @@ def _extract_single_json_text(content: str) -> str:
     return raw_plain.strip(' "\'“”‘’')
 
 
-def _direct_plain_korean_translate(raw_text: str, dict_map: Optional[Dict[str, str]] = None) -> Optional[str]:
+def _direct_plain_korean_translate(
+    raw_text: str,
+    dict_map: Optional[Dict[str, str]] = None,
+    context_hint: str = "",
+) -> Optional[str]:
     """
     Plain-text (non-JSON) single-line Korean translation fallback.
     Avoids JSON schema formatting failures and translates short/idiomatic/proper-noun lines reliably.
@@ -1005,28 +1045,30 @@ def _direct_plain_korean_translate(raw_text: str, dict_map: Optional[Dict[str, s
         return None
     dict_map = dict_map or {}
     dict_section = build_refiner_dict_section([{"text": raw_clean}], dict_map)
+    ctx_block = f"\n[주변 대사 맥락 (말투 참고용)]\n{context_hint}" if context_hint else ""
     try:
         resp = chat_completion(
             messages=[
                 {
                     "role": "system",
                     "content": (
-                        "당신은 영화·애니메이션 자막 전문 한국어 번역가입니다. "
-                        "입력된 대사를 부연 설명, 따옴표, JSON 기호 없이 오직 자연스러운 한국어(한글) 구어체 자막 한 줄로만 번역해 출력하세요. "
-                        "인명이나 고유명사(예: Becca->베카, Cirillo->서릴로, Harvey Dent->하비 덴트, Beyonce->비욘세, Ronald McDonald->로널드 맥도날드)는 "
-                        "영문 알파벳으로 남기지 말고 반드시 한글 발음으로 음차 표기하세요."
-                        f"{dict_section}"
+                        "당신은 영화·애니메이션·일본어 영상 자막 전문 시니어 한국어 번역가입니다. "
+                        "입력된 대사를 기계적 직역 없이 실제 한국인이 대화하듯 자연스럽고 매끄러운 한국어(한글) 구어체 자막 한 줄로만 번역해 출력하세요. "
+                        "부연 설명, 따옴표, JSON 기호, 한자, 일본어 가나를 절대 출력하지 마세요. "
+                        "일본어 인명(예: 春菜->하루나, 冴羽->사에바)은 일본어 원음대로 한글 표기하고, "
+                        "일상·신체·관용 표현(예: 気に入らねえ->마음에 안 들어, 切り札->비장의 카드, おっぱい->가슴, 人妻->유부녀)을 자연스럽게 의역하세요."
+                        f"{dict_section}{ctx_block}"
                     ),
                 },
+                {"role": "user", "content": "気に入らねえんだよ"},
+                {"role": "assistant", "content": "마음에 안 든다고"},
+                {"role": "user", "content": "今日は春菜のおっぱいをいっぱいお貸してほしいの"},
+                {"role": "assistant", "content": "오늘은 하루나의 가슴을 마음껏 빌려줬으면 해"},
                 {"role": "user", "content": "Come on, you want me to cut my hand off or what?"},
                 {"role": "assistant", "content": "이봐, 내 손을 자르라는 거야 뭐야?"},
-                {"role": "user", "content": "You know, Becca, DJing is not a profession."},
-                {"role": "assistant", "content": "있잖아 베카, 디제잉은 직업이 아니야."},
-                {"role": "user", "content": "Maybe."},
-                {"role": "assistant", "content": "아마도."},
                 {"role": "user", "content": raw_clean},
             ],
-            temperature=0.2,
+            temperature=0.25,
             format_json=False,
             max_tokens=160,
             timeout=30.0,
@@ -1225,10 +1267,11 @@ def refine_single_segment_fallback(
     dict_map: Optional[Dict[str, str]] = None,
     source_lang_hint: str = "외국어",
     prior_bad_output: str = "",
+    context_hint: str = "",
 ) -> str:
     """
     Ultra-reliable single-line translation/refinement fallback with Senior persona,
-    dictionary lookup, and multi-turn anti-Chinese/foreign-script self-correction.
+    surrounding dialogue context, dictionary lookup, and multi-turn self-correction.
     """
     if not raw_text or not str(raw_text).strip():
         return "..."
@@ -1241,20 +1284,22 @@ def refine_single_segment_fallback(
 
     dict_map = dict_map or {}
     dict_section = build_refiner_dict_section([{"text": raw_clean}], dict_map)
+    ctx_block = f"\n[주변 대사 맥락 (말투·상황 참고용)]\n{context_hint}" if context_hint else ""
     system_prompt = (
-        "당신은 20년 차 이상의 경력을 가진 베테랑 외국어 전문 시니어 번역가입니다. "
-        f"원문 언어({source_lang_hint})로 된 입력 자막을 반드시 100% 순수 한국어(한글) 구어체 한 문장으로 번역하세요. "
+        "당신은 20년 차 이상의 경력을 가진 베테랑 외국어(일본어·영어·중국어) 전문 시니어 영상 번역가입니다. "
+        f"원문 언어({source_lang_hint})로 된 입력 자막을 기계적 직역 없이 실제 한국인이 대화하듯 자연스럽고 생생한 100% 순수 한국어(한글) 구어체 한 문장으로 번역하세요. "
         '반드시 {"text": "한국어 자막"} 형식의 JSON으로만 응답하세요. '
         "중국어(한자/간체자/번체자), 일본어(히라가나/가타카나), 영어 알파벳을 출력에 단 한 글자도 남기지 마세요. "
-        "인명은 원문 발음대로 한글 음차 표기하고(예: 유메, 하루카) 고유명사 사전을 최우선 적용하세요. "
-        f"{dict_section}\n"
+        "일본어 인명(예: 春菜->하루나, 夢->유메, 遥香->하루카)은 일본어 발음대로 한글 표기하고, "
+        "관용구·일상 표현(예: 気に入らねえんだよ->마음에 안 든다고, 切り札->비장의 카드, おっぱい->가슴)은 자연스러운 한국어 구어체로 의역하세요. "
+        f"{dict_section}{ctx_block}\n"
         '예시: 입력 {"id": 1, "text": "夢ちゃんと遥香さんは?"} -> 출력 {"text": "유메랑 하루카 씨는?"}'
     )
     user_prompt = json.dumps({"id": seg_id, "text": raw_clean}, ensure_ascii=False)
 
     last_bad = str(prior_bad_output or "").strip()
-    temperatures = (0.15, 0.25, 0.35)
-    for attempt in range(3):
+    temperatures = (0.2, 0.3)
+    for attempt in range(2):
         try:
             messages: List[Dict[str, str]] = [
                 {"role": "system", "content": system_prompt},
@@ -1268,7 +1313,7 @@ def refine_single_segment_fallback(
                     "role": "user",
                     "content": (
                         f"오류: 직전 응답 '{last_bad[:80]}'에 중국어(한자)·일본어(가나)·외국어가 섞여 있거나 올바른 한국어가 아닙니다. "
-                        "한자와 가나를 절대 한 글자도 쓰지 말고, 오직 한국어 한글(가-힣)로만 다시 번역해 "
+                        "한자와 가나를 절대 한 글자도 쓰지 말고, 오직 자연스러운 한국어 한글(가-힣) 구어체로만 다시 번역해 "
                         '{"text": "순수 한글 번역"} JSON으로 응답하세요.'
                     ),
                 })
@@ -1291,17 +1336,17 @@ def refine_single_segment_fallback(
         except Exception as e:
             logger.warning(f"Single segment refinement failed for #{seg_id} (attempt {attempt + 1}): {e}")
 
-    # Try fast dictionary / Kana transliteration first
+    # Next: Direct plain-text Korean translation (no JSON schema friction, natural spoken Korean)
+    plain_ko = _direct_plain_korean_translate(raw_clean, dict_map, context_hint=context_hint)
+    if plain_ko and not is_ellipsis_only(plain_ko):
+        return plain_ko
+
+    # Try fast dictionary / short Katakana name transliteration
     fb = fast_translate_short(raw_clean) or transliterate_kana_to_hangul(raw_clean)
     if fb and (not is_ellipsis_only(fb) or not _has_any_unicode_letter(raw_clean)):
         if dict_map:
             fb = apply_dictionary_postprocess(raw_clean, fb, dict_map)
         return fb
-
-    # Next: Direct plain-text Korean translation (no JSON schema friction, transliterates proper nouns)
-    plain_ko = _direct_plain_korean_translate(raw_clean, dict_map)
-    if plain_ko and not is_ellipsis_only(plain_ko):
-        return plain_ko
 
     # Last resort: two-step pivot translation (foreign -> English -> Korean)
     pivot = _pivot_translate_via_english(raw_clean)
@@ -1310,28 +1355,39 @@ def refine_single_segment_fallback(
             pivot = apply_dictionary_postprocess(raw_clean, pivot, dict_map)
         return pivot
 
-    # If prior LLM output had Korean characters, salvage its Korean text rather than returning '...'
-    if last_bad and RE_KOREAN.search(last_bad):
-        salvaged = normalize_cjk_punctuation(_strip_non_korean_unicode_letters(last_bad)).strip()
-        if salvaged and RE_KOREAN.search(salvaged) and not is_ellipsis_only(salvaged):
-            return salvaged
-
     return "..." if not _has_any_unicode_letter(raw_clean) else (fb or raw_clean)
+
 
 def refine_subtitles_batch(
     client: Optional[ollama.Client],
     batch_segments: List[Dict[str, Any]],
     dict_map: Optional[Dict[str, str]] = None,
-    source_lang_hint: str = "외국어"
+    source_lang_hint: str = "외국어",
+    prev_context: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[int, str]:
-    """Refines a single batch of segments via unified LLM router with Senior persona and dictionary injection."""
+    """Refines a single batch of segments via unified LLM router with Senior persona, dialogue context, and dictionary injection."""
     input_payload = [{"id": s["index"], "text": s["raw_text"]} for s in batch_segments]
     dict_map = dict_map or {}
     dict_section = build_refiner_dict_section(batch_segments, dict_map)
 
+    context_section = ""
+    if prev_context:
+        ctx_lines = [
+            f"- [{c.get('index')}] 원문: {c.get('raw_text', '')} -> 한국어: {c.get('refined_text', '')}"
+            for c in prev_context[-3:]
+            if c.get("refined_text")
+        ]
+        if ctx_lines:
+            context_section = (
+                "\n[직전 대사 맥락 (화자 말투·반말/존댓말 일관성 참고용 — 출력 JSON에는 절대 포함하지 마세요)]\n"
+                + "\n".join(ctx_lines)
+                + "\n"
+            )
+
     full_system = SYSTEM_PROMPT + (dict_section if dict_section else "")
     if source_lang_hint == "한국어":
         user_prompt = (
+            f"{context_section}"
             "다음 자막 세그먼트들을 자연스럽고 유창한 한국어 구어체로 교정하고, "
             "외국어(영어/일본어/중국어 등)가 포함된 경우 예외 없이 순수 한국어(한글)로 번역해 주세요 "
             "(출력에 한자·중국어·일본어 절대 금지):\n"
@@ -1339,9 +1395,10 @@ def refine_subtitles_batch(
         )
     else:
         user_prompt = (
-            f"원문 감지 언어: [{source_lang_hint}]\n"
-            "아래 자막 세그먼트들을 원문 그대로 두거나 중국어(한자)·일본어로 출력하지 말고, "
-            "반드시 모든 항목을 100% 순수 한국어(한글) 구어체 자막 JSON으로 번역해 주세요:\n"
+            f"원문 감지 언어: [{source_lang_hint}]{context_section}\n"
+            "아래 자막 세그먼트들을 기계적 직역 없이 앞뒤 대사 흐름과 화자 말투(반말/존댓말)가 자연스럽게 이어지도록 "
+            "100% 순수 한국어(한글) 일상 구어체 자막 JSON으로 번역해 주세요 "
+            "(출력에 중국어 한자·일본어 가나·영문 알파벳 절대 금지):\n"
             f"{json.dumps(input_payload, ensure_ascii=False, indent=2)}"
         )
 
@@ -1351,9 +1408,9 @@ def refine_subtitles_batch(
                 {"role": "system", "content": full_system},
                 {"role": "user", "content": user_prompt}
             ],
-            temperature=0.2,
+            temperature=0.25,
             format_json=True,
-            max_tokens=1500,
+            max_tokens=1800,
             timeout=75.0
         )
     except Exception as e:
@@ -1373,11 +1430,22 @@ def refine_subtitles_batch(
                 logger.warning(f"Could not parse LLM JSON batch: {e}. Attempting regex fallback.")
                 result_map = extract_subtitles_via_regex(response_text)
 
-    # Validate & sanitize results: if invalid or untranslated/meta-response, retry individually with corrective feedback
-    for seg in batch_segments:
+    # Validate & sanitize results: if invalid or untranslated/meta-response, retry individually with surrounding context
+    for idx_in_b, seg in enumerate(batch_segments):
         sid = seg["index"]
         raw = seg.get("raw_text", "")
         raw_cand = result_map.get(sid, "")
+        # Build local 2-line context hint for single-segment retry so tone/pronouns stay coherent
+        neighbor_lines = []
+        if idx_in_b > 0:
+            prev_s = batch_segments[idx_in_b - 1]
+            prev_ko = result_map.get(prev_s["index"], "")
+            neighbor_lines.append(f"이전 대사: {prev_s.get('raw_text', '')}" + (f" -> {prev_ko}" if prev_ko else ""))
+        if idx_in_b + 1 < len(batch_segments):
+            next_s = batch_segments[idx_in_b + 1]
+            neighbor_lines.append(f"다음 대사: {next_s.get('raw_text', '')}")
+        local_ctx = "\n".join(neighbor_lines)
+
         if raw_cand:
             trans = sanitize_subtitle_text(raw, raw_cand)
             if dict_map:
@@ -1387,13 +1455,15 @@ def refine_subtitles_batch(
             else:
                 logger.debug(f"Segment #{sid} batch output rejected ('{raw_cand}'). Retrying individually with Korean enforcement.")
                 recovered = refine_single_segment_fallback(
-                    client, sid, raw, dict_map, source_lang_hint, prior_bad_output=raw_cand
+                    client, sid, raw, dict_map, source_lang_hint, prior_bad_output=raw_cand, context_hint=local_ctx
                 )
                 result_map[sid] = recovered
                 if not is_valid_korean_result(raw, recovered, dict_map):
                     logger.warning(f"Segment #{sid} could not be fully translated to Korean ('{raw}') -> fallback '{recovered}'")
         else:
-            result_map[sid] = refine_single_segment_fallback(client, sid, raw, dict_map, source_lang_hint)
+            result_map[sid] = refine_single_segment_fallback(
+                client, sid, raw, dict_map, source_lang_hint, context_hint=local_ctx
+            )
 
     return result_map
 
@@ -1442,17 +1512,33 @@ def refine_subtitles_with_llm(
     logger.info(f"Detected dominant STT source language for Korean translation/refinement: {source_lang_hint}")
 
     # Requirement 1: If 1st-pass STT subtitles are already Korean, skip LLM refinement and generate subtitles directly
+    # while filtering out any isolated foreign-script noise hallucinations (e.g. intro Japanese/Chinese STT noise)
     if source_lang_hint == "한국어":
-        logger.info("1차 추출된 자막이 한국어(ko)로 감지되어 LLM 정제 단계를 생략하고 즉시 자막으로 생성합니다.")
+        logger.info("1차 추출된 자막이 한국어(ko)로 감지되어 외국어 노이즈 세그먼트만 제거한 뒤 LLM 정제 없이 즉시 자막으로 생성합니다.")
         try:
             dict_map = get_all_dictionary_map()
         except Exception:
             dict_map = {}
+        clean_ko_segments: List[Dict[str, Any]] = []
         for seg in segments:
             raw_val = (seg.get("raw_text") or seg.get("refined_text") or seg.get("text") or "").strip()
+            has_ko = bool(RE_KOREAN.search(raw_val))
+            has_foreign_script = _has_non_korean_unicode_script(raw_val)
+            # Filter out isolated Japanese/Chinese noise hallucination lines that contain zero Hangul
+            if not has_ko and has_foreign_script:
+                logger.info(f"Filtered out foreign STT hallucination segment #{seg.get('index')} in Korean video: '{raw_val}'")
+                continue
+            if has_ko and has_foreign_script:
+                raw_val = re.sub(r"\s+", " ", _strip_non_korean_unicode_letters(raw_val)).strip()
             if dict_map and raw_val:
                 raw_val = apply_dictionary_postprocess(raw_val, raw_val, dict_map)
+            seg["raw_text"] = raw_val
             seg["refined_text"] = raw_val
+            clean_ko_segments.append(seg)
+        if clean_ko_segments:
+            for new_idx, seg in enumerate(clean_ko_segments, start=1):
+                seg["index"] = new_idx
+            segments[:] = clean_ko_segments
         if progress_callback:
             try:
                 progress_callback(1, 1)
@@ -1528,14 +1614,24 @@ def refine_subtitles_with_llm(
                 if seg["index"] in checkpoint_map:
                     seg["refined_text"] = checkpoint_map[seg["index"]]
 
+            prev_ctx = segments[max(0, i - 3):i]
             if len(uncached_batch) == 1:
                 only_seg = uncached_batch[0]
                 only_id = only_seg["index"]
                 only_raw = only_seg.get("raw_text", "")
-                fb = refine_single_segment_fallback(client, only_id, only_raw, dict_map, source_lang_hint)
+                ctx_lines = [
+                    f"이전 대사: {c.get('raw_text', '')} -> {c.get('refined_text', '')}"
+                    for c in prev_ctx[-2:]
+                    if c.get("refined_text")
+                ]
+                fb = refine_single_segment_fallback(
+                    client, only_id, only_raw, dict_map, source_lang_hint, context_hint="\n".join(ctx_lines)
+                )
                 refined_map = {only_id: fb}
             else:
-                refined_map = refine_subtitles_batch(client, uncached_batch, dict_map, source_lang_hint)
+                refined_map = refine_subtitles_batch(
+                    client, uncached_batch, dict_map, source_lang_hint, prev_context=prev_ctx
+                )
 
             for seg in uncached_batch:
                 seg_id = seg["index"]

@@ -160,7 +160,6 @@ def _run_transcribe_pass(
         no_speech_threshold=0.90,         # Prevents dropping slurred/breathy pronunciation with elevated no_speech_prob
         compression_ratio_threshold=2.4,
         condition_on_previous_text=False, # Prevents silence/BGM hallucination cascading across segments
-        initial_prompt="ああ、あっ、うっ、んっ、きゃあ、はぁ、いや、痛い、すごい、やめて、だめ… 아, 앗, 으윽, 꺄악, 하아, 싫어, 아파, 흑... Oh, Ah, Ugh, Wow"
     )
 
     # Ensure parameter compatibility across faster-whisper versions (log_prob_threshold vs logprob_threshold)
@@ -318,6 +317,22 @@ def transcribe_audio(
 
     # Deduplicate consecutive/looping BGM hallucinations
     cleaned_segments = _deduplicate_hallucinations(cleaned_segments)
+
+    # Filter out isolated foreign-script noise hallucinations (e.g. intro Japanese/Chinese noise) when video is predominantly Korean
+    ko_seg_count = sum(1 for s in cleaned_segments if re.search(r"[\uac00-\ud7af]", s.get("raw_text") or ""))
+    if cleaned_segments and (ko_seg_count / len(cleaned_segments)) >= 0.60:
+        ko_filtered = []
+        for s in cleaned_segments:
+            rt = (s.get("raw_text") or "").strip()
+            has_ko = bool(re.search(r"[\uac00-\ud7af]", rt))
+            has_cjk_kana = bool(re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", rt))
+            if not has_ko and has_cjk_kana:
+                logger.info(f"Filtered out non-Korean STT noise hallucination in Korean video [{s.get('start')}->{s.get('end')}]: '{rt}'")
+                continue
+            ko_filtered.append(s)
+        if ko_filtered:
+            cleaned_segments = ko_filtered
+
     for idx_num, seg in enumerate(cleaned_segments, start=1):
         seg["index"] = idx_num
 
