@@ -1216,45 +1216,54 @@ def requeue_all_completed_studio_tasks(reset_processing: bool = False) -> Dict[s
 
 def sync_disk_srt_to_completed_tasks() -> Dict[str, Any]:
     """
-    Scans media search directories (MEDIA_SCAN_DIRS) and processed directory for existing .srt files,
-    and registers any missing ones into completed_tasks and transm_tasks with correct subtitle counts.
-    Ensures that previously completed subtitles are never lost and remain accessible in the Completed Tasks Archive.
+    Restores only genuine TransM-processed video tasks from PROCESSED_DIR that have a valid
+    {task_id}_state.json with a real video filename (_is_video_filename).
+    Strictly ignores pre-existing external .srt/.smi files in MEDIA_SCAN_DIRS (e.g. Subs/2_Eng.srt)
+    and orphaned <uuid>.srt files without a video state record.
     """
-    import uuid
     import re
-    from app.config import get_media_scan_dirs, PROCESSED_DIR
+    from app.config import PROCESSED_DIR
 
-    video_exts = {'.mp4', '.mkv', '.avi', '.mov', '.wmv', '.flv', '.ts', '.webm', '.m4v', '.mpg', '.mpeg', '.m2ts', '.mts'}
     engine = get_engine()
-    dirs = get_media_scan_dirs()
-    dirs.append(PROCESSED_DIR)
+    if not PROCESSED_DIR.exists():
+        return {"synced_count": 0, "total_discovered": 0}
 
-    discovered = []
-    seen_resolved = set()
-    for d in dirs:
-        root_p = Path(d)
-        if root_p.exists() and root_p.is_dir():
-            try:
-                for srt_p in root_p.rglob("*.srt"):
-                    if srt_p.is_file():
-                        try:
-                            res_str = str(srt_p.resolve())
-                        except Exception:
-                            res_str = str(srt_p)
-                        if res_str not in seen_resolved:
-                            seen_resolved.add(res_str)
-                            discovered.append(srt_p)
-            except Exception as e:
-                logger.warning(f"Error scanning {d} for .srt files: {e}")
+    # Clean up any previously mis-synced .srt/.smi entries (external disk .srt or orphaned <uuid>.srt)
+    with engine.begin() as conn:
+        bad_rows = conn.execute(text("""
+            SELECT c.task_id, c.filename, c.srt_path, t.video_path
+            FROM completed_tasks c
+            LEFT JOIN transm_tasks t ON c.task_id = t.task_id
+            WHERE LOWER(c.filename) LIKE '%.srt' OR LOWER(c.filename) LIKE '%.smi';
+        """)).mappings().all()
+        purge_ids = []
+        for r in bad_rows:
+            fn = str(r.get("filename") or "").strip()
+            sp = str(r.get("srt_path") or "").strip()
+            # External .srt in media folders or orphaned <uuid>.srt in processed dir
+            is_external_media_srt = "processed" not in sp.replace("\\", "/").lower()
+            is_uuid_srt = bool(re.fullmatch(r"[0-9a-fA-F\-]{32,36}\.srt", fn))
+            if is_external_media_srt or is_uuid_srt or not fn.lower().endswith("_ko.srt"):
+                purge_ids.append(str(r["task_id"]))
 
+        if purge_ids:
+            for i in range(0, len(purge_ids), 200):
+                chunk = purge_ids[i:i + 200]
+                placeholders = ", ".join(f":pid_{idx}" for idx, _ in enumerate(chunk))
+                params = {f"pid_{idx}": pid for idx, pid in enumerate(chunk)}
+                conn.execute(text(f"DELETE FROM completed_tasks WHERE task_id IN ({placeholders});"), params)
+                conn.execute(text(f"DELETE FROM transm_tasks WHERE task_id IN ({placeholders});"), params)
+            logger.info(f"Purged {len(purge_ids)} mis-synced .srt/.smi entries from completed_tasks & transm_tasks.")
+
+    discovered_states = list(PROCESSED_DIR.glob("*_state.json"))
     synced_count = 0
+
     with engine.begin() as conn:
         existing_res = conn.execute(text("""
             SELECT c.task_id, c.srt_path, c.filename, c.task_type, t.video_path
             FROM completed_tasks c
             LEFT JOIN transm_tasks t ON c.task_id = t.task_id
         """)).mappings().all()
-        existing_paths = {str(Path(r["srt_path"]).resolve()) for r in existing_res if r.get("srt_path")}
         existing_ids = {str(r["task_id"]) for r in existing_res if r.get("task_id")}
         existing_video_keys: set[tuple[str, str, str]] = set()
         for r in existing_res:
@@ -1262,57 +1271,35 @@ def sync_disk_srt_to_completed_tasks() -> Dict[str, Any]:
                 _completed_dedup_keys(r.get("task_type"), r.get("filename"), r.get("video_path"))
             )
 
-        for srt_p in discovered:
+        for state_p in discovered_states:
             try:
-                resolved_str = str(srt_p.resolve())
+                state_data = json.loads(state_p.read_text(encoding="utf-8"))
             except Exception:
-                resolved_str = str(srt_p)
-
-            if resolved_str in existing_paths:
+                continue
+            if not isinstance(state_data, dict) or state_data.get("status") != "COMPLETED":
+                continue
+            tid = str(state_data.get("task_id") or "").strip()
+            filename = str(state_data.get("filename") or "").strip()
+            if not tid or tid in existing_ids or not _is_video_filename(filename):
                 continue
 
-            tid = str(uuid.uuid5(uuid.NAMESPACE_URL, resolved_str))
-            if tid in existing_ids:
+            srt_p = PROCESSED_DIR / f"{tid}.srt"
+            if not srt_p.exists() or not srt_p.is_file():
                 continue
 
-            sub_count = 0
-            try:
-                raw_bytes = srt_p.read_bytes()
-                content = None
-                for enc in ('utf-8-sig', 'utf-8', 'utf-16', 'cp949', 'euc-kr', 'gb18030', 'cp1252', 'latin-1'):
-                    try:
-                        content = raw_bytes.decode(enc)
-                        break
-                    except UnicodeDecodeError:
-                        continue
-                if content is None:
-                    content = raw_bytes.decode('utf-8', errors='ignore')
-                sub_count = len(re.findall(r'^\d+\s*$', content, re.MULTILINE))
-            except Exception:
-                sub_count = 1
-
-            video_p = None
-            for vext in video_exts:
-                candidate = srt_p.with_suffix(vext)
-                if candidate.exists():
-                    video_p = str(candidate.resolve())
-                    break
-
-            filename = srt_p.with_suffix(Path(video_p).suffix).name if video_p else srt_p.name
-            candidate_keys = _completed_dedup_keys("studio", filename, video_p)
+            candidate_keys = _completed_dedup_keys("studio", filename, None)
             if candidate_keys and any(k in existing_video_keys for k in candidate_keys):
                 continue
+
+            subs_list = state_data.get("subtitles") or []
+            sub_count = len(subs_list) if isinstance(subs_list, list) else 0
 
             conn.execute(text("""
                 INSERT INTO completed_tasks (
                     task_id, filename, subtitle_count, srt_path, srt_download_url, task_type, completed_at
                 ) VALUES (
                     :task_id, :filename, :subtitle_count, :srt_path, :srt_download_url, 'studio', CURRENT_TIMESTAMP
-                ) ON CONFLICT (task_id) DO UPDATE SET
-                    filename = EXCLUDED.filename,
-                    subtitle_count = EXCLUDED.subtitle_count,
-                    srt_path = EXCLUDED.srt_path,
-                    srt_download_url = EXCLUDED.srt_download_url;
+                ) ON CONFLICT (task_id) DO NOTHING;
             """), {
                 "task_id": tid,
                 "filename": filename,
@@ -1325,29 +1312,23 @@ def sync_disk_srt_to_completed_tasks() -> Dict[str, Any]:
                 INSERT INTO transm_tasks (
                     task_id, filename, status, stage, progress, video_path, srt_path, srt_download_url, created_at, updated_at
                 ) VALUES (
-                    :task_id, :filename, 'COMPLETED', '작업 완료', 100, :video_path, :srt_path, :srt_download_url, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
-                ) ON CONFLICT (task_id) DO UPDATE SET
-                    status = 'COMPLETED',
-                    video_path = COALESCE(EXCLUDED.video_path, transm_tasks.video_path),
-                    srt_path = EXCLUDED.srt_path,
-                    updated_at = CURRENT_TIMESTAMP;
+                    :task_id, :filename, 'COMPLETED', '작업 완료', 100, NULL, :srt_path, :srt_download_url, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+                ) ON CONFLICT (task_id) DO NOTHING;
             """), {
                 "task_id": tid,
                 "filename": filename,
-                "video_path": video_p,
                 "srt_path": str(srt_p),
                 "srt_download_url": f"/api/download/{tid}"
             })
 
-            existing_paths.add(resolved_str)
             existing_ids.add(tid)
             existing_video_keys.update(candidate_keys)
             synced_count += 1
 
-    logger.info(f"Synced {synced_count} existing SRT files from disk into completed_tasks.")
+    logger.info(f"Synced {synced_count} completed video tasks from PROCESSED_DIR state files.")
     return {
         "synced_count": synced_count,
-        "total_discovered": len(discovered)
+        "total_discovered": len(discovered_states)
     }
 
 

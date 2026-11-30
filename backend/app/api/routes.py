@@ -815,6 +815,9 @@ def repair_ellipsis_for_task(task_id: str) -> int:
         db_task = db.get_task(task_id)
         if not db_task:
             return 0
+        # Only repair genuine video tasks, never external .srt/.smi files
+        if not is_supported_video_filename(db_task.get("filename")):
+            return 0
 
         subs_raw = db_task.get("subtitles")
         if isinstance(subs_raw, str):
