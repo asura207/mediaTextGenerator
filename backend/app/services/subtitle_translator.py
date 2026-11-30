@@ -41,25 +41,29 @@ RE_KOREAN = re.compile(r'[\uac00-\ud7af\u3131-\u318e]')
 TARGET_LANG_NAMES = {k: v for k, v in LANG_NAMES.items() if k != "unknown"}
 
 # 20년 차 시니어 번역가 페르소나 기본 템플릿 ({0}: 원본 언어, {1}: 대상 언어)
-SENIOR_TRANSLATOR_PROMPT_TEMPLATE = """당신은 20년 차 이상의 경력을 가진 베테랑 외국어(특히 일본어·영어·중국어) 전문 시니어 영상 번역가입니다.
-다음 자막을 {0}에서 실제 한국인이 일상에서 대화하듯 자연스럽고 매끄러운 구어체 {1}(으)로 번역해 주세요.
-단어를 1:1로 바꾼 기계적 직역투('~하는 것이다', '안 좋아하는 거야', '결전 카드' 등)를 절대 피하고, 장면의 맥락·감정선·캐릭터의 성격과 말투(반말/존댓말 일관성)를 살려 자연스러운 일상 대사로 의역해 주세요.
+SENIOR_TRANSLATOR_PROMPT_TEMPLATE = """당신은 20년 차 이상의 경력을 가진 베테랑 다국어(영어·일본어·중국어·유럽어 등 모든 외국어) 전문 시니어 영상 번역가입니다.
+다음 자막을 {0}에서 실제 현지인이 일상에서 대화하듯 자연스럽고 매끄러운 구어체 {1}(으)로 번역해 주세요.
+단어를 1:1로 바꾼 기계적 직역투('~하는 것이다', '~되어진다', '무엇이 당신을 데려왔나요', '안 좋아하는 거야', '결전 카드' 등)를 절대 피하고, 장면의 맥락·감정선·캐릭터의 성격과 말투(반말/존댓말 일관성)를 살려 자연스러운 일상 구어체 대사로 의역해 주세요.
 번역 전반에 걸쳐 캐릭터 이름, 용어, 호칭의 일관성을 유지해 주세요.
 자막의 줄 순서, 줄바꿈, 서식 태그, 특수 기호는 제공된 그대로 정확하게 유지해 주세요.
 설명을 덧붙이거나, 대사를 생략하거나, 분리된 자막을 하나로 합치지 마세요.
 
 [추가 필수 준수 규칙]
-1. 인명 음차 및 일본어 한자 오독 금지: 캐릭터 이름(예: 春菜->하루나, 遥香->하루카, 冴羽->사에바)은 중국어식 한자음으로 읽거나 뜻을 번역하지 말고 원문 발음대로 한글 표기하세요(고유명사 사전 등록 단어는 사전 표기 최우선).
+1. 인명 음차 및 한자 오독 금지: 캐릭터 이름(예: Harry->해리, Becca->베카, 春菜->하루나, 遥香->하루카, 冴羽->사에바)은 뜻을 번역하거나 중국어식 한자음으로 읽지 말고 원어 발음대로 표기하세요(고유명사 사전 등록 단어는 사전 표기 최우선).
 2. 고유명사 사전 최우선 적용: 함께 제공되는 [고유명사 사전]에 등록된 원문 단어가 대사에 등장할 경우, 반드시 사전에 지정된 '번역 단어'를 그대로 사용해 주세요.
-3. 일본어 관용구·일상어 자연스러운 구어체 의역: '気に入らねえんだよ'->'마음에 안 든다고', '切り札'->'비장의 카드', '借りを作る'->'신세를 지다', 'もしもーし'->'여보세요~', 'おっぱい'->'가슴'처럼 자연스러운 한국어 표현으로 번역하세요.
-4. 감탄사, 비명, 신음, 숨소리 100% 보존: 등장인물의 감탄사, 비명, 신음, 호흡(예: '앗!', '아아...', '으윽!', '음...', '꺄악!', '하아...')은 삭제하지 말고 1:1로 온전히 살려두세요.
-5. 대상 언어 전용 출력(다른 언어 문자 혼입 금지): 대상 언어가 한국어({1})인 경우 중국어(한자/간체자/번체자)나 일본어(가나), 영어 알파벳을 출력에 절대 남기지 말고 오직 순수 한국어 한글로만 작성하세요.
+3. 모든 외국어 관용구·구어 표현의 자연스러운 의역:
+   - 영어 예: "What brings you here?"->"여긴 어쩐 일이야?", "It doesn't make any sense."->"말도 안 되는 소리야.", "Don't get me wrong."->"오해하지 마.", "I got your back."->"내가 뒤를 봐줄게."
+   - 중국어 예: "你算什么东西？"->"네까짓 게 뭔데?", "怎么回事？"->"어떻게 된 일이야?", "别往心里去"->"마음에 담아두지 마"
+   - 일본어 예: "気に入らねえんだよ"->"마음에 안 든다고", "切り札"->"비장의 카드", "借りを作る"->"신세를 지다", "もしもーし"->"여보세요~", "おっぱい"->"가슴"
+4. 화자 말투(반말/존댓말) 일관성 및 대명사 정리: 불필요한 번역투 대명사('당신은', '그녀는', '그것은')를 생략하고 앞뒤 맥락에 맞게 반말/존댓말을 일관되게 유지하세요.
+5. 감탄사, 비명, 신음, 숨소리 100% 보존: 등장인물의 감탄사, 비명, 신음, 호흡(예: '앗!', '아아...', '으윽!', '음...', '꺄악!', '하아...')은 삭제하지 말고 1:1로 온전히 살려두세요.
+6. 대상 언어 전용 출력(다른 언어 문자 혼입 금지): 대상 언어가 한국어({1})인 경우 중국어(한자/간체자/번체자)나 일본어(가나), 영어 알파벳을 출력에 절대 남기지 말고 오직 순수 한국어 한글로만 작성하세요.
 {dictionary_section}
 [출력 형식]
 반드시 아래 JSON 형식으로만 응답하세요:
 {{
   "subtitles": [
-    {{"id": 1, "text": "{1} 번역 문장"}}
+    {{"id": 1, "text": "{1} 구어체 번역 문장"}}
   ]
 }}"""
 
@@ -128,8 +132,9 @@ def translate_single_segment_fallback(
     source_lang_name: str = "원문 언어",
     dict_map: Optional[Dict[str, str]] = None,
     prior_bad_output: str = "",
+    context_hint: str = "",
 ) -> str:
-    """Single segment translation fallback with Senior Translator persona, dictionary lookup, and multi-turn self-correction."""
+    """Single segment translation fallback with Senior Translator persona, surrounding dialogue context, dictionary lookup, and multi-turn self-correction."""
     if not original_text or not str(original_text).strip():
         return "..."
     orig_clean = str(original_text).strip()
@@ -142,19 +147,21 @@ def translate_single_segment_fallback(
 
     dict_map = dict_map or {}
     dict_section = build_dictionary_prompt_section([{"text": orig_clean}], dict_map)
+    ctx_block = f"\n[주변 대사 맥락 (말투·상황 참고용)]\n{context_hint}" if context_hint else ""
 
     extra_ko_rule = (
-        "중국어(한자/간체자/번체자)나 일본어(히라가나/가타카나)를 출력에 절대 남기지 말고 오직 순수 한국어 한글(가-힣)로만 작성하세요. "
+        "기계적 직역투('~하는 것이다', '당신의 ~')를 피하고 실제 한국인이 일상에서 대화하듯 자연스러운 구어체로 의역하세요. "
+        "중국어(한자/간체자/번체자)나 일본어(히라가나/가타카나), 영어 알파벳을 출력에 절대 남기지 말고 오직 순수 한국어 한글(가-힣)로만 작성하세요. "
         if target_lang == "ko"
         else ""
     )
     system_prompt = (
-        f"당신은 20년 차 이상의 경력을 가진 베테랑 외국어 전문 시니어 번역가입니다. "
-        f"입력된 애니메이션 자막 한 줄을 {source_lang_name}에서 자연스러운 구어체 {target_lang_name}로 번역하여 "
+        f"당신은 20년 차 이상의 경력을 가진 베테랑 다국어 전문 시니어 영상 번역가입니다. "
+        f"입력된 자막 한 줄을 {source_lang_name}에서 자연스러운 일상 구어체 {target_lang_name}로 번역하여 "
         '반드시 {"text": "번역된 자막"} 형식의 JSON으로만 응답하세요. '
         f"{extra_ko_rule}"
-        "이름은 임의로 번역하지 말고 대상 언어 발음 표기를 유지하세요. "
-        f"{dict_section}\n"
+        "인명과 고유명사는 뜻을 번역하지 말고 대상 언어 발음 표기를 유지하세요. "
+        f"{dict_section}{ctx_block}\n"
         "절대로 설명이나 부연 해설을 덧붙이지 마세요."
     )
     user_prompt = json.dumps({"id": seg_id, "text": orig_clean}, ensure_ascii=False)
@@ -200,14 +207,14 @@ def translate_single_segment_fallback(
             logger.warning(f"Single segment translation fallback failed for #{seg_id} (attempt {attempt + 1}): {e}")
 
     if target_lang == "ko":
+        plain_ko = _direct_plain_korean_translate(orig_clean, dict_map, context_hint=context_hint)
+        if plain_ko and not is_ellipsis_only(plain_ko):
+            return plain_ko
         fb = fast_translate_short(orig_clean) or transliterate_kana_to_hangul(orig_clean)
         if fb and (not is_ellipsis_only(fb) or not _has_any_unicode_letter(orig_clean)):
             if dict_map:
                 fb = apply_dictionary_postprocess(orig_clean, fb, dict_map)
             return fb
-        plain_ko = _direct_plain_korean_translate(orig_clean, dict_map)
-        if plain_ko and not is_ellipsis_only(plain_ko):
-            return plain_ko
         pivot = _pivot_translate_via_english(orig_clean)
         if pivot and not is_ellipsis_only(pivot):
             if dict_map:
@@ -222,13 +229,28 @@ def translate_batch(
     target_lang: str,
     target_lang_name: str,
     source_lang_name: str,
-    dict_map: Dict[str, str]
+    dict_map: Dict[str, str],
+    prev_context: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[int, str]:
-    """Translates a batch of subtitle segments using the Senior Translator persona & dictionary injection."""
+    """Translates a batch of subtitle segments using the Senior Translator persona, dialogue context, & dictionary injection."""
     input_payload = [
         {"id": s.get("index") or s.get("id"), "text": s.get("refined_text") or s.get("text") or s.get("raw_text") or ""}
         for s in batch_segments
     ]
+
+    context_section = ""
+    if prev_context:
+        ctx_lines = [
+            f"- [{c.get('index') or c.get('id')}] 원문: {c.get('original_text') or c.get('raw_text') or ''} -> 번역: {c.get('refined_text') or c.get('text') or ''}"
+            for c in prev_context[-3:]
+            if (c.get("refined_text") or c.get("text"))
+        ]
+        if ctx_lines:
+            context_section = (
+                "\n[직전 대사 맥락 (화자 말투·반말/존댓말 일관성 참고용 — 출력 JSON에는 절대 포함하지 마세요)]\n"
+                + "\n".join(ctx_lines)
+                + "\n"
+            )
 
     dict_section = build_dictionary_prompt_section(batch_segments, dict_map)
     system_prompt = SENIOR_TRANSLATOR_PROMPT_TEMPLATE.format(
@@ -236,7 +258,11 @@ def translate_batch(
         target_lang_name,
         dictionary_section=dict_section
     )
-    user_prompt = f"다음 애니메이션 자막 세그먼트들을 자연스럽고 유창한 {target_lang_name}로 번역해 주세요:\n{json.dumps(input_payload, ensure_ascii=False)}"
+    user_prompt = (
+        f"{context_section}"
+        f"다음 자막 세그먼트들을 기계적 직역 없이 앞뒤 대사 흐름과 말투가 자연스럽게 이어지는 일상 구어체 {target_lang_name}로 번역해 주세요:\n"
+        f"{json.dumps(input_payload, ensure_ascii=False)}"
+    )
 
     try:
         response_text = chat_completion(
@@ -244,9 +270,9 @@ def translate_batch(
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt}
             ],
-            temperature=0.2,
+            temperature=0.25,
             format_json=True,
-            max_tokens=1500,
+            max_tokens=1800,
             timeout=75.0
         )
     except Exception as e:
@@ -267,10 +293,23 @@ def translate_batch(
                 result_map = extract_subtitles_via_regex(response_text)
 
     # Validation and post-processing pass
-    for seg in batch_segments:
+    for idx_in_b, seg in enumerate(batch_segments):
         sid = seg.get("index") or seg.get("id")
         orig = seg.get("refined_text") or seg.get("text") or seg.get("raw_text") or ""
         raw_cand = result_map.get(sid, "")
+        neighbor_lines = []
+        if idx_in_b > 0:
+            prev_s = batch_segments[idx_in_b - 1]
+            prev_sid = prev_s.get("index") or prev_s.get("id")
+            prev_orig = prev_s.get("refined_text") or prev_s.get("text") or prev_s.get("raw_text") or ""
+            prev_tr = result_map.get(prev_sid, "")
+            neighbor_lines.append(f"이전 대사: {prev_orig}" + (f" -> {prev_tr}" if prev_tr else ""))
+        if idx_in_b + 1 < len(batch_segments):
+            next_s = batch_segments[idx_in_b + 1]
+            next_orig = next_s.get("refined_text") or next_s.get("text") or next_s.get("raw_text") or ""
+            neighbor_lines.append(f"다음 대사: {next_orig}")
+        local_ctx = "\n".join(neighbor_lines)
+
         if raw_cand:
             candidate = raw_cand
             if target_lang == "ko":
@@ -282,13 +321,16 @@ def translate_batch(
             else:
                 logger.debug(f"Segment #{sid} translation batch output rejected ('{raw_cand}'). Retrying individually.")
                 recovered = translate_single_segment_fallback(
-                    sid, orig, target_lang, target_lang_name, source_lang_name, dict_map, prior_bad_output=raw_cand
+                    sid, orig, target_lang, target_lang_name, source_lang_name, dict_map,
+                    prior_bad_output=raw_cand, context_hint=local_ctx
                 )
                 result_map[sid] = recovered
                 if not is_valid_translation_result(orig, recovered, target_lang, dict_map):
                     logger.warning(f"Segment #{sid} could not be cleanly translated to {target_lang_name} ('{orig}') -> '{recovered}'")
         else:
-            result_map[sid] = translate_single_segment_fallback(sid, orig, target_lang, target_lang_name, source_lang_name, dict_map)
+            result_map[sid] = translate_single_segment_fallback(
+                sid, orig, target_lang, target_lang_name, source_lang_name, dict_map, context_hint=local_ctx
+            )
 
     return result_map
 
@@ -381,7 +423,10 @@ def translate_subtitles_list(
             continue
 
         try:
-            result_map = translate_batch(batch, target_lang, target_lang_name, source_lang_name, dict_map)
+            prev_ctx = translated_segments[max(0, i - 3):i]
+            result_map = translate_batch(
+                batch, target_lang, target_lang_name, source_lang_name, dict_map, prev_context=prev_ctx
+            )
             for seg in batch:
                 seg_id = seg.get("index") or seg.get("id")
                 original = seg.get("refined_text") or seg.get("text") or seg.get("raw_text") or ""
